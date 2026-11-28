@@ -15,7 +15,7 @@ exceptions. That is the license for the vast majority of this repository.
 - A distributed kernel (including a flashable ZIP) must come with the corresponding source or a
   written offer, under GPL-2.0 terms.
 
-## 2. SKYNET-authored files — GPL-3.0
+## 2. ZERO-002-RTX-authored files — GPL-3.0
 
 The documentation, CI configuration, AnyKernel3 config and helper scripts written for this
 project are licensed **GPL-3.0**, as recorded in [`../LICENSE`](../LICENSE):
@@ -29,7 +29,7 @@ New contributions to those files are expected under the same terms and are signe
 [`../CONTRIBUTING.md`](../CONTRIBUTING.md).
 
 > Because `scripts/` also holds upstream kernel build scripts, check a file's SPDX header before
-> assuming which license applies. Upstream files keep GPL-2.0; SKYNET files carry
+> assuming which license applies. Upstream files keep GPL-2.0; ZERO-002-RTX files carry
 > `SPDX-License-Identifier: GPL-3.0-or-later`.
 
 ## 3. What this means for the repository license

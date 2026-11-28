@@ -1,7 +1,7 @@
-# Contributing to SKYNET
+# Contributing to ZERO-002-RTX
 
 The kernel source tree now lives at the repository root. Most contributions will be to that tree;
-SKYNET-specific tooling lives in `scripts/`, `docs/`, `anykernel3/` and `.github/`.
+ZERO-002-RTX-specific tooling lives in `scripts/`, `docs/`, `anykernel3/` and `.github/`.
 
 ## Ground rules
 
@@ -11,7 +11,7 @@ SKYNET-specific tooling lives in `scripts/`, `docs/`, `anykernel3/` and `.github
    Signed-off-by: Your Name <you@example.com>
    ```
 2. **Do not commit generated artefacts** — `out/`, `Image.gz*`, `*.img`, `*.ko`, `*.zip`, logs,
-   `.config` copies or toolchain downloads. `.gitignore` (kernel rules + SKYNET extras) covers
+   `.config` copies or toolchain downloads. `.gitignore` (kernel rules + ZERO-002-RTX extras) covers
    them.
 3. **Never re-run `.github/workflows/Import.yml`** — it would put a second copy of the tree into
    a `kernel/` subfolder. Use `flatten-source.yml` (idempotent) if the layout ever needs repair.
@@ -72,8 +72,8 @@ Only commit the reviewed defconfig delta, run `olddefconfig` afterwards, and exp
   `17` development line relates to `main`.
 - Fill in the pull request template with the provenance block (kernel release, defconfig, source
   commit, Clang/LLD versions, tested devices).
-- `Validate` CI must pass. It checks only docs and SKYNET scripts — it does **not** build a
-  kernel. Kernel builds happen in the `Build SKYNET kernel` workflow.
+- `Validate` CI must pass. It checks only docs and ZERO-002-RTX scripts — it does **not** build a
+  kernel. Kernel builds happen in the `Build ZERO-002-RTX kernel` workflow.
 
 Issues: use the bug report template and always attach `dmesg`/`pstore` logs plus the exact device,
 ROM and kernel version.

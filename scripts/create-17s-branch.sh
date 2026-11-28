@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# create-17s-branch.sh -- generate the rootless SKYNET "17S" branch from the
+# create-17s-branch.sh -- generate the rootless ZERO-002-RTX "17S" branch from the
 # current tree, keeping every non-root Android 17 / uname / freezer /
 # rtmutex / capability fix while removing BakaSU (KernelSU) and SUSFS v2.4.0
 # without touching the rooted working branch.
@@ -134,11 +134,11 @@ p = sys.argv[1]
 with open(p, "r", encoding="utf-8") as f:
     s = f.read()
 old = """#ifdef CONFIG_KSU
-#define SKYNET_UTS_RELEASE "5.10.357-Skynet-17R-Openela"
+#define ZERO-002-RTX_UTS_RELEASE "5.10.357-ZeroTwo-17R-Openela"
 #else
-#define SKYNET_UTS_RELEASE "5.10.357-Skynet-17S-Openela"
+#define ZERO-002-RTX_UTS_RELEASE "5.10.357-ZeroTwo-17S-Openela"
 #endif"""
-new = '#define SKYNET_UTS_RELEASE "5.10.357-Skynet-17S-Openela"'
+new = '#define ZERO-002-RTX_UTS_RELEASE "5.10.357-ZeroTwo-17S-Openela"'
 if old in s:
     s = s.replace(old, new, 1)
     with open(p, "w", encoding="utf-8") as f:
@@ -148,9 +148,9 @@ PY
 
     log "updating AnyKernel3 banner for rootless 17S"
     sed -i \
-        -e 's/SKYNET Kernel 17 — Xiaomi Miatoll (SM6250), Android 17 + BakaSU & SUSFS v2.4.0./SKYNET Kernel 17S — Xiaomi Miatoll (SM6250), Android 17 (rootless)./' \
+        -e 's/ZERO-002-RTX Kernel 17 — Xiaomi Miatoll (SM6250), Android 17 + BakaSU & SUSFS v2.4.0./ZERO-002-RTX Kernel 17S — Xiaomi Miatoll (SM6250), Android 17 (rootless)./' \
         -e 's/BakaSU (KernelSU) and SUSFS v2.4.0 are built directly into the kernel image./Rootless 17S build with no KernelSU or SUSFS hooks./' \
-        -e 's/kernel.string=SKYNET Kernel 17 for miatoll by Saamitk/kernel.string=SKYNET Kernel 17S for miatoll by Saamitk/' \
+        -e 's/kernel.string=ZERO-002-RTX Kernel 17 for miatoll/kernel.string=ZERO-002-RTX Kernel 17S for miatoll/' \
         -e 's/# No ramdisk edits or module injection needed (BakaSU + SUSFS are built-in)./# No ramdisk edits or module injection needed (rootless 17S kernel)./' \
         "$dir/anykernel3/anykernel.sh"
     git -C "$dir" add anykernel3/anykernel.sh
@@ -169,14 +169,14 @@ PY
 SOURCE_SHA="$(git -C "$REPO_ROOT" rev-parse --short=10 HEAD)"
 
 COMMIT_MSG="$(cat <<EOF
-SKYNET 17S: strip BakaSU and SUSFS v2.4.0 for rootless line (from ${SOURCE_SHA})
+ZERO-002-RTX 17S: strip BakaSU and SUSFS v2.4.0 for rootless line (from ${SOURCE_SHA})
 
-Keep all non-root SKYNET 17 fixes:
+Keep all non-root ZERO-002-RTX 17 fixes:
 - Android 17 compatibility updates (CONFIG_TRACE_GPU_MEM=y,
   CONFIG_TMPFS_XATTR=y, LLVM/Clang Makefile defaults)
 - Energy-aware CASS scheduler, schedutil, Adreno 618, workqueue, and SLUB/VM
   optimizations for battery backup and Circle to Search / Google Lens fluidity
-- 5.10.357-Skynet-17S-Openela uname / /proc/version spoofing
+- 5.10.357-ZeroTwo-17S-Openela uname / /proc/version spoofing
 - Android 17 zygote_next / Chrome CAP_CHECKPOINT_RESTORE (40),
   cgroup v2 freezer race fixes, and rtmutex proxy-lock waiter fixes
 
@@ -211,7 +211,7 @@ if ((IN_PLACE)); then
     exit 0
 fi
 
-WT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/skynet-17s.XXXXXX")"
+WT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/zero-002-rtx-17s.XXXXXX")"
 cleanup() {
     git -C "$REPO_ROOT" worktree remove --force "$WT_DIR" >/dev/null 2>&1 || rm -rf "$WT_DIR"
 }

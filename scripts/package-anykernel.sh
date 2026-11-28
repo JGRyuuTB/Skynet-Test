@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # package-anykernel.sh -- assemble a flashable AnyKernel3 ZIP from a local build.
-# Clones the upstream AnyKernel3 framework, overlays SKYNET's anykernel.sh,
+# Clones the upstream AnyKernel3 framework, overlays ZERO-002-RTX's anykernel.sh,
 # drops in the built images and writes a provenance file.
 
 set -euo pipefail
@@ -10,7 +10,7 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 AK3_REPO="${AK3_REPO:-https://github.com/osm0sis/AnyKernel3.git}"
 AK3_REF="${AK3_REF:-master}"
-NAME="${NAME:-skynet-17}"
+NAME="${NAME:-zero-002-rtx-17}"
 OUT="${OUT:-$REPO_ROOT/$NAME.zip}"
 OUT_DIR="${OUT_DIR:-$REPO_ROOT/out}"
 AK3_DIR="${AK3_DIR:-}"
@@ -20,7 +20,7 @@ usage() {
     cat <<'USAGE'
 Usage: scripts/package-anykernel.sh [options]
 
-  --name NAME      Base name of the ZIP (default: skynet-17).
+  --name NAME      Base name of the ZIP (default: zero-002-rtx-17).
   --out PATH       Output ZIP path (default: <repo>/<name>.zip).
   --out-dir DIR    Kernel build output (default: <repo>/out).
   --ak3-dir DIR    Use an existing AnyKernel3 checkout instead of cloning.
@@ -87,8 +87,8 @@ RELEASE="$(cat "$OUT_DIR/include/config/kernel.release" 2>/dev/null || printf 'u
 COMMIT="$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || printf 'unknown')"
 DEFCONFIG="$(grep -m1 '^CONFIG_LOCALVERSION=' "$REPO_ROOT/arch/arm64/configs/vendor/xiaomi/miatoll_defconfig" 2>/dev/null || printf 'unknown')"
 
-cat > "$STAGE/skynet-build.prop" <<EOF
-# SKYNET 17 build provenance
+cat > "$STAGE/zero-002-rtx-build.prop" <<EOF
+# ZERO-002-RTX 17 build provenance
 name=$NAME
 kernel.release=$RELEASE
 defconfig=vendor/xiaomi/miatoll_defconfig

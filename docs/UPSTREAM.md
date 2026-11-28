@@ -20,13 +20,13 @@ source repository (`Makefile`, `Kconfig`, `arch/`, `drivers/`, `fs/`, `techpack/
 | Commit | `4afc6f0769f0f3b2b10d50d3fa02f0ba7c89a183` |
 | Commit subject | `miatoll_defconfig: reflect changes` |
 | Kernel | `4.14.357-openela` (`VERSION=4`, `PATCHLEVEL=14`, `SUBLEVEL=357`, `EXTRAVERSION=-openela`) |
-| `CONFIG_LOCALVERSION` | `-kinesis-omega-bpf` (upstream; SKYNET overrides it to `-SKYNET`) |
+| `CONFIG_LOCALVERSION` | `-kinesis-omega-bpf` (upstream; ZERO-002-RTX overrides it to `-ZERO-002-RTX`) |
 | Defconfig | `arch/arm64/configs/vendor/xiaomi/miatoll_defconfig` |
 | License | `SPDX-License-Identifier: GPL-2.0` (kernel source, see `COPYING`) |
 
 The pinned reference tree has **72,779 files**. Upstream hardcoded `-kinesis-omega-bpf` twice —
 in `scripts/setlocalversion` and `init/version.c` — so changing the defconfig alone had no effect
-on `uname -r`. SKYNET removes both hardcodes and changes `CONFIG_LOCALVERSION` to `-SKYNET`, applies Android 17
+on `uname -r`. ZERO-002-RTX removes both hardcodes and changes `CONFIG_LOCALVERSION` to `-ZERO-002-RTX`, applies Android 17
 compatibility updates (`CONFIG_TRACE_GPU_MEM=y`, `CONFIG_TMPFS_XATTR=y`, LLVM/Clang Makefile
 defaults), and integrates [`Baka-SU/BakaSU`](https://github.com/Baka-SU/BakaSU) (`KernelSU`
 submodule) with Non-GKI SUSFS `v2.4.0` inline hooks on top of the pinned `4.14.357-openela` base.
