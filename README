@@ -1,18 +1,63 @@
-Linux kernel
-============
+# ZERO-002-RTX Kernel — Xiaomi Miatoll (SM6250)
 
-This file was moved to Documentation/admin-guide/README.rst
+![Banner](.github/assets/banner.png)
 
-Please notice that there are several guides for kernel developers and users.
-These guides can be rendered in a number of formats, like HTML and PDF.
+![Kernel](https://img.shields.io/badge/kernel-4.14.357--openela-blue)
+![Shown as](https://img.shields.io/badge/uname-5.15.170--Android17-purple)
+![Platform](https://img.shields.io/badge/platform-SM6250%20%22atoll%22-green)
 
-In order to build the documentation, use ``make htmldocs`` or
-``make pdfdocs``.
+**ZERO-002-RTX** (ゼロツー002-RTX) is an Android 17 kernel for the **Xiaomi Miatoll** family
+(Redmi Note 9S / 9 Pro / 9 Pro Max and POCO M2 Pro). The real kernel is **4.14.357-openela**; a
+uname spoof makes it report `5.15.170-Android17-<kernel_name>` in `uname -r` and in
+Settings → About phone.
 
-There are various text files in the Documentation/ subdirectory,
-several of them using the Restructured Text markup notation.
-See Documentation/00-INDEX for a list of what is contained in each file.
+It is built by GitHub Actions in two variants and shipped as a flashable AnyKernel3 ZIP:
 
-Please read the Documentation/process/changes.rst file, as it contains the
-requirements for building and running the kernel, and information about
-the problems which may result by upgrading your kernel.
+| Variant | Root | Release tag |
+| --- | --- | --- |
+| **Vanilla** | no | `Vanilla-<version>` |
+| **BakaSU** | yes — [BakaSU](https://github.com/Baka-SU/BakaSU) (KernelSU fork, manual hooks) | `BakaSU-<version>` |
+
+> No ZIP has been validated on hardware from this repository yet. Test on one device first.
+
+## Supported devices (unified `miatoll`)
+
+| Device | Codename |
+| --- | --- |
+| Redmi Note 9S / Redmi Note 9 Pro (India) | `curtana` |
+| Redmi Note 9 Pro (Global) | `joyeuse` |
+| Redmi Note 9 Pro Max (India) | `excalibur` |
+| POCO M2 Pro | `gram` |
+| Any unified build | `miatoll` |
+
+Platform: Qualcomm **SM6250 / "atoll"**, `ARCH=arm64`. See [`docs/DEVICES.md`](docs/DEVICES.md).
+
+## Base
+
+| Item | Value |
+| --- | --- |
+| Upstream reference | [`AzyrRuthless/kernel_xiaomi_sm6250`](https://github.com/AzyrRuthless/kernel_xiaomi_sm6250) |
+| Pinned commit | `4afc6f0769f0f3b2b10d50d3fa02f0ba7c89a183` — *"miatoll_defconfig: reflect changes"* |
+| Kernel version | `4.14.357-openela` (OpenELA LTS), GPL-2.0 |
+| Defconfig | `arch/arm64/configs/vendor/xiaomi/miatoll_defconfig` |
+| Notable config | `CONFIG_LTO_CLANG=y`, `CONFIG_THINLTO=y`, `CONFIG_SHADOW_CALL_STACK=y` |
+
+## Flashing
+
+Back up stock `boot`/`dtbo`, use an unlocked bootloader and custom recovery, and test on **one**
+device first. A 4.14 vendor kernel must match the ROM's vendor blobs and firmware. Flashing a
+kernel can boot-loop or brick a device — you are responsible for your own hardware.
+
+## License and credits
+
+- The kernel source is **GPL-2.0** (`COPYING`, SPDX headers). Distributing a ZIP means the
+  corresponding source must be available.
+- Project docs, scripts and CI are **GPL-3.0** ([`LICENSE`](LICENSE)); see
+  [`docs/LICENSE-NOTICE.md`](docs/LICENSE-NOTICE.md).
+- Credits: the [reference tree](https://github.com/AzyrRuthless/kernel_xiaomi_sm6250) and its
+  upstream chain (Xiaomi, Qualcomm/Code Aurora, OpenELA, Linux kernel contributors), Saamitk
+  (original repository tooling and documentation), [BakaSU](https://github.com/Baka-SU/BakaSU),
+  [AnyKernel3](https://github.com/osm0sis/AnyKernel3), and the Miatoll community.
+
+**Disclaimer:** Independent, unofficial project; not affiliated with Xiaomi, POCO, Qualcomm or
+upstream maintainers. Provided as-is, without warranty.
