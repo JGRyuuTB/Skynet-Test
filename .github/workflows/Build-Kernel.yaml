@@ -168,7 +168,7 @@ jobs:
         run: |
           set -euo pipefail
           # --- Apply kernel uname patch ---
-          python3 scripts/apply-skynet-uname.py .
+          python3 scripts/apply-zerotwo-uname.py .
 
           # --- Set selected uname release and build date (Forzar 5.15.170) ---
           BUILD_DATE="$(date -u '+%a %b %d %H:%M:%S UTC %Y')"
@@ -177,7 +177,7 @@ jobs:
           python3 - <<'PY'
           import os, re
           from pathlib import Path
-          path = Path("kernel/skynet_uname.c"); src = path.read_text(encoding="utf-8")
+          path = Path("kernel/zerotwo_uname.c"); src = path.read_text(encoding="utf-8")
           preset = os.environ["PRESET"]; name = os.environ["NAME"]; build_date = os.environ["BUILD_DATE"]
           if preset != "off":
               pattern = re.compile(r'(\{\s*"' + re.escape(preset) + r'"\s*,\s*")([^"]+)(")')
@@ -230,7 +230,7 @@ jobs:
             NM="$LLVM_BIN/llvm-nm" OBJCOPY="$LLVM_BIN/llvm-objcopy" OBJDUMP="$LLVM_BIN/llvm-objdump" STRIP="$LLVM_BIN/llvm-strip"
             HOSTCC=/usr/bin/gcc HOSTCXX=/usr/bin/g++ HOSTLD=/usr/bin/ld
             CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-
-            KCFLAGS="-DSKYNET_UNAME_DEFAULT=$PRESET_IDX${EXTRA_KCFLAGS:+ $EXTRA_KCFLAGS}"
+            KCFLAGS="-DZEROTWO_UNAME_DEFAULT=$PRESET_IDX${EXTRA_KCFLAGS:+ $EXTRA_KCFLAGS}"
           )
 
           make "${MAKE_ARGS[@]}" "$DEFCONFIG"
