@@ -1,4 +1,4 @@
-# Building SKYNET
+# Building ZERO-002-RTX
 
 The complete `4.14.357-openela` source tree lives at the repository **root**. Build out-of-tree
 into `out/` (gitignored). See [`docs/UPSTREAM.md`](UPSTREAM.md) for the pin and
@@ -87,7 +87,7 @@ make -j"$(nproc)" $ARGS Image.gz-dtb
 ```
 
 `olddefconfig` answers new Kconfig prompts with defaults, keeping the build deterministic.
-`scripts/` in this repository contains the kernel's own kconfig helpers **and** the SKYNET helper
+`scripts/` in this repository contains the kernel's own kconfig helpers **and** the ZERO-002-RTX helper
 scripts; their filenames do not clash.
 
 ## 5. Outputs
@@ -103,14 +103,14 @@ scripts; their filenames do not clash.
 ## 6. Package a flashable ZIP locally
 
 ```bash
-./scripts/package-anykernel.sh --name skynet-17-local \
-    --out "$PWD/skynet-17-local.zip"
-sha256sum skynet-17-local.zip
+./scripts/package-anykernel.sh --name zero-002-rtx-17-local \
+    --out "$PWD/zero-002-rtx-17-local.zip"
+sha256sum zero-002-rtx-17-local.zip
 ```
 
 The script clones [AnyKernel3](https://github.com/osm0sis/AnyKernel3), overlays
 [`anykernel3/anykernel.sh`](../anykernel3/anykernel.sh), drops in the built images and writes
-`skynet-build.prop`. It never commits the ZIP. For CI-built ZIPs see
+`zero-002-rtx-build.prop`. It never commits the ZIP. For CI-built ZIPs see
 [`docs/RELEASING.md`](RELEASING.md).
 
 ## 7. Changing the configuration

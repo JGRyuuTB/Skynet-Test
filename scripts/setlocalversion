@@ -145,7 +145,7 @@ if test ! "$srctree" -ef .; then
 fi
 
 # CONFIG_LOCALVERSION and LOCALVERSION (if set)
-# SKYNET: upstream hardcoded -kinesis-omega-bpf here, which ignored the
+# ZERO-002-RTX: upstream hardcoded -kinesis-omega-bpf here, which ignored the
 # defconfig entirely. Restore the stock behaviour so CONFIG_LOCALVERSION is
 # the single source of truth for the kernel version string.
 res="${res}${CONFIG_LOCALVERSION}${LOCALVERSION}"
