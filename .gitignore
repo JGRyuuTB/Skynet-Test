@@ -131,7 +131,7 @@ kernel/configs/android-*.cfg
 Android.bp
 
 # ---------------------------------------------------------------------------
-# SKYNET repository additions
+# ZERO-002-RTX repository additions
 # The kernel's ".*" rule above would otherwise hide repository tooling.
 !.github/
 !.github/**
@@ -146,7 +146,7 @@ Android.bp
 /out/
 **/out/
 *.zip
-skynet-*.zip
+zero-002-rtx-*.zip
 __pycache__/
 *.pyc
 .DS_Store
