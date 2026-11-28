@@ -17,7 +17,7 @@ jobs:
         with:
           submodules: recursive
 
-      # Only the SKYNET helper scripts are checked. After the source is
+      # Only the ZERO-002-RTX helper scripts are checked. After the source is
       # flattened, scripts/ also contains the kernel's own build scripts,
       # which are not ours to lint.
       - name: Shell syntax and executable bits
