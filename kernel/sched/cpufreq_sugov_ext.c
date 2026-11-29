@@ -334,26 +334,36 @@ static int sugov_ext_screen_cb(struct notifier_block *nb,
 	unsigned long flags;
 	bool turn_off;
 	unsigned int target;
+	int blank;
 
 	switch (action) {
 #ifdef SUGOV_EXT_SCREEN_NOTIF_DRM
 	case MSM_DRM_EARLY_EVENT_BLANK:
-	case MSM_DRM_EVENT_BLANK:
-		turn_off = true;
+	case MSM_DRM_EVENT_BLANK: {
+		struct msm_drm_notifier *evdata = data;
+
+		if (!evdata || !evdata->data)
+			return NOTIFY_OK;
+		blank = *(int *)evdata->data;
+		if (blank == MSM_DRM_BLANK_POWERDOWN)
+			turn_off = true;
+		else if (blank == MSM_DRM_BLANK_UNBLANK)
+			turn_off = false;
+		else
+			return NOTIFY_OK;
 		break;
-	case MSM_DRM_EARLY_EVENT_UNBLANK:
-	case MSM_DRM_EVENT_UNBLANK:
-		turn_off = false;
-		break;
+	}
 #endif
 #ifdef SUGOV_EXT_SCREEN_NOTIF_FB
 	case FB_EARLY_EVENT_BLANK:
 	case FB_EVENT_BLANK:
-		turn_off = true;
-		break;
-	case FB_EARLY_EVENT_UNBLANK:
-	case FB_EVENT_UNBLANK:
-		turn_off = false;
+		blank = *(int *)data;
+		if (blank == FB_BLANK_POWERDOWN)
+			turn_off = true;
+		else if (blank == FB_BLANK_UNBLANK)
+			turn_off = false;
+		else
+			return NOTIFY_OK;
 		break;
 #endif
 	default:
