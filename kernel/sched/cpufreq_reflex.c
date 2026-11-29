@@ -23,7 +23,7 @@
 #include <linux/slab.h>
 #include <trace/events/power.h>
 #include <linux/sched/sysctl.h>
-#include "../../kernel/sched/sched.h"
+#include "sched.h"
 
 static inline bool use_pelt(void)
 {
