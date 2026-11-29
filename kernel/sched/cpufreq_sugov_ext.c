@@ -6,9 +6,18 @@
  * Extended with:
  *   - hispeed_freq / hispeed_load threshold to boost to a high freq on load
  *     spikes (similar to interactive governor).
- *   - target_loads sysfs knob for a simple load-to-freq mapping.
  *   - Smooth up/down rate limiting with separate up_rate_limit_us and
  *     down_rate_limit_us tunables inherited from schedutil.
+ *   - Anti-stutter hold (hold_if_busy) on single-CPU policies, like the
+ *     in-tree schedutil. It is NOT used on shared policies (both miatoll
+ *     clusters): sampling "no idle since last check" for every CPU on every
+ *     update is almost always true there and kept frequencies from dropping.
+ *   - Screen-off hard cap: forces policy->min while the display is off,
+ *     bypassing hispeed/iowait boost and rate limits.
+ *   - Balanced-by-default tunables, including cluster-aware iowait boost
+ *     (little ON, big OFF) to keep UI/gaming responsive without wasting
+ *     power on expensive big-core boosts.
+ *   - Per-policy tunables persistence across governor switches.
  *
  * Copyright (C) 2024, RTX Kernel Project
  */
@@ -23,6 +32,18 @@
 #include <linux/sched/sysctl.h>
 #include "sched.h"
 
+#if IS_ENABLED(CONFIG_DRM_MSM)
+#include <linux/msm_drm_notify.h>
+#define SUGOV_EXT_SCREEN_NOTIF_DRM 1
+#elif IS_ENABLED(CONFIG_FB)
+#include <linux/fb.h>
+#define SUGOV_EXT_SCREEN_NOTIF_FB 1
+#endif
+
+#if defined(SUGOV_EXT_SCREEN_NOTIF_DRM) || defined(SUGOV_EXT_SCREEN_NOTIF_FB)
+#define SUGOV_EXT_HAS_SCREEN_NOTIF 1
+#endif
+
 static inline bool use_pelt(void)
 {
 #ifdef CONFIG_SCHED_WALT
@@ -32,27 +53,23 @@ static inline bool use_pelt(void)
 #endif
 }
 
-#define SUGOV_EXT_KTHREAD_PRIORITY	50
-#define SUGOV_EXT_DEFAULT_HISPEED_LOAD	90
-#define SUGOV_EXT_DEFAULT_UP_RATE_LIMIT_US	500
-#define SUGOV_EXT_DEFAULT_DOWN_RATE_LIMIT_US	10000
+#define SUGOV_EXT_KTHREAD_PRIORITY		50
+#define SUGOV_EXT_DEFAULT_HISPEED_LOAD		80
+#define SUGOV_EXT_DEFAULT_UP_RATE_LIMIT_US	1000
+#define SUGOV_EXT_DEFAULT_DOWN_RATE_LIMIT_US	25000
+#define SUGOV_EXT_DEFAULT_HISPEED_FREQ		1804800
+#define SUGOV_EXT_BIG_CLUSTER_THRESHOLD_HZ	2000000
 
-/* ------------------------------------------------------------------ */
-/* tunables                                                             */
-/* ------------------------------------------------------------------ */
 struct sugov_ext_tunables {
 	struct gov_attr_set	attr_set;
 	unsigned int		up_rate_limit_us;
 	unsigned int		down_rate_limit_us;
 	bool			iowait_boost_enable;
-	/* hispeed */
-	unsigned int		hispeed_freq;    /* 0 = disabled */
-	unsigned int		hispeed_load;    /* % load to trigger hispeed */
+	unsigned int		hispeed_freq;
+	unsigned int		hispeed_load;
+	bool			screen_off_force_min;
 };
 
-/* ------------------------------------------------------------------ */
-/* per-policy state                                                     */
-/* ------------------------------------------------------------------ */
 struct sugov_ext_policy {
 	struct cpufreq_policy	*policy;
 	struct sugov_ext_tunables *tunables;
@@ -74,11 +91,13 @@ struct sugov_ext_policy {
 	struct task_struct	*thread;
 	bool			work_in_progress;
 	bool			need_freq_update;
+
+	bool			screen_off;
+#ifdef SUGOV_EXT_HAS_SCREEN_NOTIF
+	struct notifier_block	screen_notif;
+#endif
 };
 
-/* ------------------------------------------------------------------ */
-/* per-CPU state                                                        */
-/* ------------------------------------------------------------------ */
 struct sugov_ext_cpu {
 	struct update_util_data	update_util;
 	struct sugov_ext_policy *sg_policy;
@@ -91,7 +110,6 @@ struct sugov_ext_cpu {
 
 	struct sched_walt_cpu_load walt_load;
 
-	/* shared-policy fields */
 	unsigned long		util;
 	unsigned long		max;
 	unsigned int		flags;
@@ -103,34 +121,21 @@ struct sugov_ext_cpu {
 
 static DEFINE_PER_CPU(struct sugov_ext_cpu, sugov_ext_cpu);
 
-/* ------------------------------------------------------------------ */
-/* helpers                                                              */
-/* ------------------------------------------------------------------ */
 static bool sugov_ext_should_update_freq(struct sugov_ext_policy *sg_policy,
 					 u64 time)
 {
 	s64 delta_ns;
 
-	/*
-	 * With fast switching the hook may run on a CPU outside the policy;
-	 * only act on it if the driver allows remote DVFS (OSM does).
-	 */
 	if (sg_policy->policy->fast_switch_enabled &&
 	    !cpufreq_can_do_remote_dvfs(sg_policy->policy))
 		return false;
 
 	if (unlikely(sg_policy->need_freq_update)) {
-		/*
-		 * Limits changed: forget the previous next_freq and force one
-		 * update. The flag MUST be cleared here, otherwise the rate
-		 * limits are bypassed forever.
-		 */
 		sg_policy->need_freq_update = false;
 		sg_policy->next_freq = UINT_MAX;
 		return true;
 	}
 
-	/* If the last frequency wasn't set yet then we can still amend it */
 	if (sg_policy->work_in_progress)
 		return true;
 
@@ -138,7 +143,6 @@ static bool sugov_ext_should_update_freq(struct sugov_ext_policy *sg_policy,
 	return delta_ns >= sg_policy->min_rate_limit_ns;
 }
 
-/* Separate up/down rate limits, applied once the direction is known. */
 static bool sugov_ext_up_down_rate_limit(struct sugov_ext_policy *sg_policy,
 					 u64 time, unsigned int next_freq)
 {
@@ -166,17 +170,23 @@ static unsigned int sugov_ext_get_next_freq(struct sugov_ext_policy *sg_policy,
 	unsigned int freq;
 	unsigned int load;
 
+	if (sg_policy->screen_off)
+		return policy->min;
+
+	if (unlikely(!max))
+		return policy->min;
+
 	freq = arch_scale_freq_invariant() ?
 		policy->cpuinfo.max_freq : policy->cur;
 
 	freq = (freq + (freq >> 2)) * util / max;
 
-	/* hispeed boost */
 	load = 100 * util / max;
 	if (tunables->hispeed_freq &&
 	    load >= tunables->hispeed_load &&
-	    freq < tunables->hispeed_freq)
-		freq = tunables->hispeed_freq;
+	    freq < tunables->hispeed_freq) {
+		freq = min(tunables->hispeed_freq, policy->max);
+	}
 
 	if (freq == sg_policy->cached_raw_freq &&
 	    sg_policy->next_freq != UINT_MAX)
@@ -197,13 +207,13 @@ static void sugov_ext_get_util(unsigned long *util, unsigned long *max, int cpu)
 	*util   = min(boosted_cpu_util(cpu, &loadcpu->walt_load), cfs_max);
 }
 
-/* ------------------------------------------------------------------ */
-/* iowait boost                                                         */
-/* ------------------------------------------------------------------ */
 static void sugov_ext_set_iowait_boost(struct sugov_ext_cpu *sg_cpu, u64 time,
 				       unsigned int flags)
 {
 	struct sugov_ext_policy *sg_policy = sg_cpu->sg_policy;
+
+	if (sg_policy->screen_off)
+		return;
 
 	if (!sg_policy->tunables->iowait_boost_enable)
 		return;
@@ -256,9 +266,6 @@ static void sugov_ext_iowait_boost(struct sugov_ext_cpu *sg_cpu,
 	}
 }
 
-/* ------------------------------------------------------------------ */
-/* update commit                                                        */
-/* ------------------------------------------------------------------ */
 static void sugov_ext_update_commit(struct sugov_ext_policy *sg_policy, u64 time,
 				    unsigned int next_freq)
 {
@@ -269,7 +276,6 @@ static void sugov_ext_update_commit(struct sugov_ext_policy *sg_policy, u64 time
 		return;
 
 	if (sugov_ext_up_down_rate_limit(sg_policy, time, next_freq)) {
-		/* Restore cached freq as next_freq is not changed */
 		sg_policy->cached_raw_freq = sg_policy->prev_cached_raw_freq;
 		return;
 	}
@@ -281,12 +287,6 @@ static void sugov_ext_update_commit(struct sugov_ext_policy *sg_policy, u64 time
 		next_freq = cpufreq_driver_fast_switch(policy, next_freq);
 		if (!next_freq)
 			return;
-
-		/*
-		 * The cpufreq core does not do this for fast switches:
-		 * without it scaling_cur_freq (DevCheck, etc.) stays frozen
-		 * and the core believes the CPU is out of sync.
-		 */
 		policy->cur = next_freq;
 		for_each_cpu(cpu, policy->cpus)
 			trace_cpu_frequency(next_freq, cpu);
@@ -297,9 +297,107 @@ static void sugov_ext_update_commit(struct sugov_ext_policy *sg_policy, u64 time
 	}
 }
 
-/* ------------------------------------------------------------------ */
-/* update util hooks                                                    */
-/* ------------------------------------------------------------------ */
+#ifdef CONFIG_NO_HZ_COMMON
+static bool sugov_ext_cpu_is_busy(struct sugov_ext_cpu *sg_cpu)
+{
+	unsigned long idle_calls = tick_nohz_get_idle_calls_cpu(sg_cpu->cpu);
+	bool ret = idle_calls == sg_cpu->saved_idle_calls;
+
+	sg_cpu->saved_idle_calls = idle_calls;
+	return ret;
+}
+#else
+static inline bool sugov_ext_cpu_is_busy(struct sugov_ext_cpu *sg_cpu)
+{
+	return false;
+}
+#endif
+
+static unsigned int sugov_ext_hold_if_busy(struct sugov_ext_policy *sg_policy,
+					   bool busy, unsigned int next_f)
+{
+	if (busy && next_f < sg_policy->next_freq &&
+	    sg_policy->next_freq != UINT_MAX) {
+		sg_policy->cached_raw_freq = sg_policy->prev_cached_raw_freq;
+		return sg_policy->next_freq;
+	}
+	return next_f;
+}
+
+#ifdef SUGOV_EXT_HAS_SCREEN_NOTIF
+static int sugov_ext_screen_cb(struct notifier_block *nb,
+			       unsigned long action, void *data)
+{
+	struct sugov_ext_policy *sg_policy =
+		container_of(nb, struct sugov_ext_policy, screen_notif);
+	struct cpufreq_policy *policy = sg_policy->policy;
+	unsigned long flags;
+	bool turn_off;
+	unsigned int target;
+	int blank, cpu;
+
+	switch (action) {
+#ifdef SUGOV_EXT_SCREEN_NOTIF_DRM
+	case MSM_DRM_EARLY_EVENT_BLANK:
+	case MSM_DRM_EVENT_BLANK: {
+		struct msm_drm_notifier *evdata = data;
+
+		if (!evdata || !evdata->data)
+			return NOTIFY_OK;
+		blank = *(int *)evdata->data;
+		if (blank == MSM_DRM_BLANK_POWERDOWN)
+			turn_off = true;
+		else if (blank == MSM_DRM_BLANK_UNBLANK)
+			turn_off = false;
+		else
+			return NOTIFY_OK;
+		break;
+	}
+#endif
+#ifdef SUGOV_EXT_SCREEN_NOTIF_FB
+	case FB_EARLY_EVENT_BLANK:
+	case FB_EVENT_BLANK:
+		blank = *(int *)data;
+		if (blank == FB_BLANK_POWERDOWN)
+			turn_off = true;
+		else if (blank == FB_BLANK_UNBLANK)
+			turn_off = false;
+		else
+			return NOTIFY_OK;
+		break;
+#endif
+	default:
+		return NOTIFY_OK;
+	}
+
+	/* Only cap when enabled, but ALWAYS release the cap on unblank. */
+	if (turn_off && !sg_policy->tunables->screen_off_force_min)
+		return NOTIFY_OK;
+	if (sg_policy->screen_off == turn_off)
+		return NOTIFY_OK;	/* EARLY + normal event: handle once */
+
+	raw_spin_lock_irqsave(&sg_policy->update_lock, flags);
+	sg_policy->screen_off = turn_off;
+	if (turn_off && policy->fast_switch_enabled) {
+		target = cpufreq_driver_fast_switch(policy, policy->min);
+		if (target) {
+			sg_policy->next_freq = target;
+			policy->cur = target;
+			for_each_cpu(cpu, policy->cpus)
+				trace_cpu_frequency(target, cpu);
+		}
+	}
+	/*
+	 * Re-evaluate on the next scheduler update, bypassing the rate limits
+	 * (no timestamps from another clock base are written here).
+	 */
+	sg_policy->need_freq_update = true;
+	raw_spin_unlock_irqrestore(&sg_policy->update_lock, flags);
+
+	return NOTIFY_OK;
+}
+#endif
+
 static void sugov_ext_update_single(struct update_util_data *hook, u64 time,
 				    unsigned int flags)
 {
@@ -309,6 +407,7 @@ static void sugov_ext_update_single(struct update_util_data *hook, u64 time,
 	struct cpufreq_policy *policy = sg_policy->policy;
 	unsigned long util, max;
 	unsigned int next_f;
+	bool busy;
 
 	if (flags & SCHED_CPUFREQ_PL)
 		return;
@@ -320,6 +419,8 @@ static void sugov_ext_update_single(struct update_util_data *hook, u64 time,
 	if (!sugov_ext_should_update_freq(sg_policy, time))
 		return;
 
+	busy = use_pelt() && sugov_ext_cpu_is_busy(sg_cpu);
+
 	if (flags & SCHED_CPUFREQ_RT_DL) {
 		sg_policy->cached_raw_freq = sg_policy->prev_cached_raw_freq;
 		next_f = policy->cpuinfo.max_freq;
@@ -327,6 +428,8 @@ static void sugov_ext_update_single(struct update_util_data *hook, u64 time,
 		sugov_ext_get_util(&util, &max, sg_cpu->cpu);
 		sugov_ext_iowait_boost(sg_cpu, &util, &max);
 		next_f = sugov_ext_get_next_freq(sg_policy, util, max);
+		if (!sg_policy->screen_off)
+			next_f = sugov_ext_hold_if_busy(sg_policy, busy, next_f);
 	}
 
 	sugov_ext_update_commit(sg_policy, time, next_f);
@@ -357,7 +460,6 @@ static unsigned int sugov_ext_next_freq_shared(struct sugov_ext_cpu *sg_cpu,
 			continue;
 		}
 
-		/* util/max cached by the CPU itself in update_shared() */
 		j_util = j_sg_cpu->util;
 		j_max  = j_sg_cpu->max;
 		sugov_ext_iowait_boost(j_sg_cpu, &j_util, &j_max);
@@ -368,6 +470,7 @@ static unsigned int sugov_ext_next_freq_shared(struct sugov_ext_cpu *sg_cpu,
 		}
 	}
 
+	/* No busy hold here: it pinned shared clusters at their top freq. */
 	return sugov_ext_get_next_freq(sg_policy, util, max);
 }
 
@@ -383,14 +486,8 @@ static void sugov_ext_update_shared(struct update_util_data *hook, u64 time,
 	if (flags & SCHED_CPUFREQ_PL)
 		return;
 
-	/* Read this CPU's util outside the lock, like schedutil does */
 	sugov_ext_get_util(&util, &max, sg_cpu->cpu);
 
-	/*
-	 * Same as the in-tree schedutil: do not jump to max freq every time
-	 * an RT/DL task is enqueued (audio, SurfaceFlinger, binder RT...).
-	 * That was pinning the clusters at max and draining battery.
-	 */
 	flags &= ~SCHED_CPUFREQ_RT_DL;
 
 	raw_spin_lock(&sg_policy->update_lock);
@@ -417,9 +514,6 @@ static void sugov_ext_update_shared(struct update_util_data *hook, u64 time,
 	raw_spin_unlock(&sg_policy->update_lock);
 }
 
-/* ------------------------------------------------------------------ */
-/* kthread work                                                         */
-/* ------------------------------------------------------------------ */
 static void sugov_ext_work(struct kthread_work *work)
 {
 	struct sugov_ext_policy *sg_policy =
@@ -442,11 +536,18 @@ static void sugov_ext_irq_work(struct irq_work *irq_work)
 	kthread_queue_work(&sg_policy->worker, &sg_policy->work);
 }
 
-/* ------------------------------------------------------------------ */
-/* sysfs interface                                                      */
-/* ------------------------------------------------------------------ */
 static struct sugov_ext_tunables *global_tunables;
 static DEFINE_MUTEX(global_tunables_lock);
+
+struct sugov_ext_saved_tunables {
+	unsigned int up_rate_limit_us;
+	unsigned int down_rate_limit_us;
+	unsigned int hispeed_freq;
+	unsigned int hispeed_load;
+	bool iowait_boost_enable;
+	bool screen_off_force_min;
+};
+static DEFINE_PER_CPU(struct sugov_ext_saved_tunables *, sugov_ext_saved);
 
 static inline struct sugov_ext_tunables *
 to_sugov_ext_tunables(struct gov_attr_set *attr_set)
@@ -485,7 +586,6 @@ static ssize_t up_rate_limit_us_store(struct gov_attr_set *attr_set,
 
 	if (kstrtouint(buf, 10, &val))
 		return -EINVAL;
-
 	t->up_rate_limit_us = val;
 	list_for_each_entry(sg_policy, &attr_set->policy_list, tunables_hook) {
 		sg_policy->up_rate_delay_ns = val * NSEC_PER_USEC;
@@ -503,7 +603,6 @@ static ssize_t down_rate_limit_us_store(struct gov_attr_set *attr_set,
 
 	if (kstrtouint(buf, 10, &val))
 		return -EINVAL;
-
 	t->down_rate_limit_us = val;
 	list_for_each_entry(sg_policy, &attr_set->policy_list, tunables_hook) {
 		sg_policy->down_rate_delay_ns = val * NSEC_PER_USEC;
@@ -539,7 +638,6 @@ static ssize_t hispeed_load_store(struct gov_attr_set *attr_set,
 static ssize_t iowait_boost_enable_show(struct gov_attr_set *attr_set, char *buf)
 {
 	struct sugov_ext_tunables *t = to_sugov_ext_tunables(attr_set);
-
 	return snprintf(buf, PAGE_SIZE, "%u\n", t->iowait_boost_enable);
 }
 
@@ -555,11 +653,43 @@ static ssize_t iowait_boost_enable_store(struct gov_attr_set *attr_set,
 	return count;
 }
 
+static ssize_t screen_off_force_min_show(struct gov_attr_set *attr_set, char *buf)
+{
+	struct sugov_ext_tunables *t = to_sugov_ext_tunables(attr_set);
+	return snprintf(buf, PAGE_SIZE, "%u\n", t->screen_off_force_min);
+}
+
+static ssize_t screen_off_force_min_store(struct gov_attr_set *attr_set,
+					  const char *buf, size_t count)
+{
+	struct sugov_ext_tunables *t = to_sugov_ext_tunables(attr_set);
+	bool enable;
+
+	if (kstrtobool(buf, &enable))
+		return -EINVAL;
+	t->screen_off_force_min = enable;
+
+	/* Turning the cap off while the screen is off must release it now */
+	if (!enable) {
+		struct sugov_ext_policy *sg_policy;
+
+		list_for_each_entry(sg_policy, &attr_set->policy_list,
+				    tunables_hook) {
+			if (sg_policy->screen_off) {
+				sg_policy->screen_off = false;
+				sg_policy->need_freq_update = true;
+			}
+		}
+	}
+	return count;
+}
+
 static struct governor_attr up_rate_limit_us   = __ATTR_RW(up_rate_limit_us);
 static struct governor_attr down_rate_limit_us = __ATTR_RW(down_rate_limit_us);
 static struct governor_attr hispeed_freq       = __ATTR_RW(hispeed_freq);
 static struct governor_attr hispeed_load       = __ATTR_RW(hispeed_load);
 static struct governor_attr iowait_boost_enable = __ATTR_RW(iowait_boost_enable);
+static struct governor_attr screen_off_force_min = __ATTR_RW(screen_off_force_min);
 
 static struct attribute *sugov_ext_attrs[] = {
 	&up_rate_limit_us.attr,
@@ -567,6 +697,7 @@ static struct attribute *sugov_ext_attrs[] = {
 	&hispeed_freq.attr,
 	&hispeed_load.attr,
 	&iowait_boost_enable.attr,
+	&screen_off_force_min.attr,
 	NULL
 };
 
@@ -575,9 +706,6 @@ static struct kobj_type sugov_ext_tunables_ktype = {
 	.sysfs_ops	= &governor_sysfs_ops,
 };
 
-/* ------------------------------------------------------------------ */
-/* governor lifecycle                                                   */
-/* ------------------------------------------------------------------ */
 static struct sugov_ext_policy *sugov_ext_policy_alloc(struct cpufreq_policy *policy)
 {
 	struct sugov_ext_policy *sg_policy;
@@ -603,7 +731,6 @@ static int sugov_ext_kthread_create(struct sugov_ext_policy *sg_policy)
 	struct cpufreq_policy *policy = sg_policy->policy;
 	int ret;
 
-	/* kthread only required for the slow path */
 	if (policy->fast_switch_enabled)
 		return 0;
 
@@ -635,7 +762,6 @@ static int sugov_ext_kthread_create(struct sugov_ext_policy *sg_policy)
 
 static void sugov_ext_kthread_stop(struct sugov_ext_policy *sg_policy)
 {
-	/* kthread only exists for the slow path */
 	if (!sg_policy->thread)
 		return;
 
@@ -652,14 +778,68 @@ sugov_ext_tunables_alloc(struct sugov_ext_policy *sg_policy)
 	tunables = kzalloc(sizeof(*tunables), GFP_KERNEL);
 	if (tunables) {
 		gov_attr_set_init(&tunables->attr_set, &sg_policy->tunables_hook);
-		tunables->up_rate_limit_us   = SUGOV_EXT_DEFAULT_UP_RATE_LIMIT_US;
-		tunables->down_rate_limit_us = SUGOV_EXT_DEFAULT_DOWN_RATE_LIMIT_US;
-		/* off by default (as in-tree schedutil): saves battery */
-		tunables->iowait_boost_enable = false;
-		tunables->hispeed_freq = 0;
-		tunables->hispeed_load = SUGOV_EXT_DEFAULT_HISPEED_LOAD;
+		tunables->up_rate_limit_us    = SUGOV_EXT_DEFAULT_UP_RATE_LIMIT_US;
+		tunables->down_rate_limit_us  = SUGOV_EXT_DEFAULT_DOWN_RATE_LIMIT_US;
+		tunables->hispeed_freq        = SUGOV_EXT_DEFAULT_HISPEED_FREQ;
+		tunables->hispeed_load        = SUGOV_EXT_DEFAULT_HISPEED_LOAD;
+		tunables->screen_off_force_min = true;
+		/*
+		 * Cluster-aware iowait boost:
+		 *  - Little cluster (max freq <= 2 GHz): ON for UI smoothness
+		 *    at a small energy cost.
+		 *  - Big cluster (max freq > 2 GHz): OFF, because each A7x
+		 *    boost is very expensive and gaming workloads already
+		 *    drive util high enough to scale without I/O hints.
+		 */
+		tunables->iowait_boost_enable =
+			(sg_policy->policy->cpuinfo.max_freq <=
+			 SUGOV_EXT_BIG_CLUSTER_THRESHOLD_HZ);
 	}
 	return tunables;
+}
+
+static void sugov_ext_tunables_save(struct cpufreq_policy *policy,
+				    struct sugov_ext_tunables *tunables)
+{
+	struct sugov_ext_saved_tunables *saved =
+		per_cpu(sugov_ext_saved, policy->cpu);
+	int cpu;
+
+	if (!have_governor_per_policy())
+		return;
+
+	if (!saved) {
+		saved = kzalloc(sizeof(*saved), GFP_KERNEL);
+		if (!saved)
+			return;
+		for_each_cpu(cpu, policy->related_cpus)
+			per_cpu(sugov_ext_saved, cpu) = saved;
+	}
+
+	saved->up_rate_limit_us     = tunables->up_rate_limit_us;
+	saved->down_rate_limit_us   = tunables->down_rate_limit_us;
+	saved->hispeed_freq         = tunables->hispeed_freq;
+	saved->hispeed_load         = tunables->hispeed_load;
+	saved->iowait_boost_enable  = tunables->iowait_boost_enable;
+	saved->screen_off_force_min = tunables->screen_off_force_min;
+}
+
+static void sugov_ext_tunables_restore(struct cpufreq_policy *policy)
+{
+	struct sugov_ext_policy *sg_policy = policy->governor_data;
+	struct sugov_ext_tunables *tunables = sg_policy->tunables;
+	struct sugov_ext_saved_tunables *saved =
+		per_cpu(sugov_ext_saved, policy->cpu);
+
+	if (!saved)
+		return;
+
+	tunables->up_rate_limit_us     = saved->up_rate_limit_us;
+	tunables->down_rate_limit_us   = saved->down_rate_limit_us;
+	tunables->hispeed_freq         = saved->hispeed_freq;
+	tunables->hispeed_load         = saved->hispeed_load;
+	tunables->iowait_boost_enable  = saved->iowait_boost_enable;
+	tunables->screen_off_force_min = saved->screen_off_force_min;
 }
 
 static void sugov_ext_tunables_free(struct sugov_ext_tunables *tunables)
@@ -675,14 +855,9 @@ static int sugov_ext_init(struct cpufreq_policy *policy)
 	struct sugov_ext_tunables *tunables;
 	int ret = 0;
 
-	/* State should be equivalent to EXIT */
 	if (policy->governor_data)
 		return -EBUSY;
 
-	/*
-	 * Enable fast switching FIRST (same order as schedutil), so the
-	 * slow-path kthread is only created when it is really needed.
-	 */
 	cpufreq_enable_fast_switch(policy);
 
 	sg_policy = sugov_ext_policy_alloc(policy);
@@ -717,6 +892,7 @@ static int sugov_ext_init(struct cpufreq_policy *policy)
 
 	policy->governor_data = sg_policy;
 	sg_policy->tunables = tunables;
+	sugov_ext_tunables_restore(policy);
 
 	ret = kobject_init_and_add(&tunables->attr_set.kobj,
 				   &sugov_ext_tunables_ktype,
@@ -729,6 +905,16 @@ static int sugov_ext_init(struct cpufreq_policy *policy)
 		global_tunables = tunables;
 
 out:
+#ifdef SUGOV_EXT_HAS_SCREEN_NOTIF
+	sg_policy->screen_off = false;
+	sg_policy->screen_notif.notifier_call = sugov_ext_screen_cb;
+#ifdef SUGOV_EXT_SCREEN_NOTIF_DRM
+	msm_drm_register_client(&sg_policy->screen_notif);
+#endif
+#ifdef SUGOV_EXT_SCREEN_NOTIF_FB
+	fb_register_client(&sg_policy->screen_notif);
+#endif
+#endif
 	mutex_unlock(&global_tunables_lock);
 	return 0;
 
@@ -752,11 +938,22 @@ static void sugov_ext_exit(struct cpufreq_policy *policy)
 	struct sugov_ext_tunables *tunables = sg_policy->tunables;
 	unsigned int count;
 
+#ifdef SUGOV_EXT_HAS_SCREEN_NOTIF
+#ifdef SUGOV_EXT_SCREEN_NOTIF_DRM
+	msm_drm_unregister_client(&sg_policy->screen_notif);
+#endif
+#ifdef SUGOV_EXT_SCREEN_NOTIF_FB
+	fb_unregister_client(&sg_policy->screen_notif);
+#endif
+#endif
+
 	mutex_lock(&global_tunables_lock);
 	count = gov_attr_set_put(&tunables->attr_set, &sg_policy->tunables_hook);
 	policy->governor_data = NULL;
-	if (!count)
+	if (!count) {
+		sugov_ext_tunables_save(policy, tunables);
 		sugov_ext_tunables_free(tunables);
+	}
 	mutex_unlock(&global_tunables_lock);
 
 	sugov_ext_kthread_stop(sg_policy);
@@ -833,10 +1030,6 @@ static void sugov_ext_limits(struct cpufreq_policy *policy)
 		cpufreq_policy_apply_limits(policy);
 		mutex_unlock(&sg_policy->work_lock);
 	} else {
-		/*
-		 * Apply new min/max (thermal, perf HAL, boost) right away
-		 * instead of waiting for the next scheduler update.
-		 */
 		raw_spin_lock_irqsave(&sg_policy->update_lock, flags);
 		ret = cpufreq_policy_apply_limits_fast(policy);
 		if (ret && policy->cur != ret) {

@@ -36,8 +36,8 @@ static inline bool use_pelt(void)
 
 #define REFLEX_KTHREAD_PRIORITY		50
 #define REFLEX_DEFAULT_UP_RATE_LIMIT_US		0	/* no limit on way up  */
-#define REFLEX_DEFAULT_DOWN_RATE_LIMIT_US	20000
-#define REFLEX_DEFAULT_AGGRESSION		110	/* slightly eager       */
+#define REFLEX_DEFAULT_DOWN_RATE_LIMIT_US	40000	/* hold longer: no fps dips */
+#define REFLEX_DEFAULT_AGGRESSION		140	/* gaming: > schedutil (125) */
 #define REFLEX_DEFAULT_BOOST_FREQ		0	/* 0 = use max          */
 
 /* ------------------------------------------------------------------ */
@@ -164,6 +164,9 @@ static unsigned int reflex_get_next_freq(struct reflex_policy *rx_policy,
 	struct cpufreq_policy *policy = rx_policy->policy;
 	struct reflex_tunables *tunables = rx_policy->tunables;
 	unsigned int max_freq, freq;
+
+	if (unlikely(!max))
+		return policy->min;
 
 	max_freq = arch_scale_freq_invariant() ?
 		policy->cpuinfo.max_freq : policy->cur;
@@ -661,7 +664,7 @@ reflex_tunables_alloc(struct reflex_policy *rx_policy)
 		tunables->down_rate_limit_us = REFLEX_DEFAULT_DOWN_RATE_LIMIT_US;
 		tunables->aggression         = REFLEX_DEFAULT_AGGRESSION;
 		tunables->boost_freq         = REFLEX_DEFAULT_BOOST_FREQ;
-		tunables->iowait_boost_enable = false;
+		tunables->iowait_boost_enable = true;	/* faster asset/map loads */
 	}
 	return tunables;
 }

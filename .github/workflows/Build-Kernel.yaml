@@ -1,13 +1,14 @@
 name: Android17 - Build Kernel
+run-name: "${{ inputs.variant || 'Tag' }} ${{ inputs.release_version || github.ref_name }} · ${{ inputs.channel || 'Auto' }} · ${{ inputs.clang || 'proton' }} · ${{ github.ref_name }}"
 
 on:
   workflow_dispatch:
     inputs:
       variant:
-        description: "🧩 Variante: Vanilla (sin root) o BakaSU (root)"
+        description: "🧩 Variante: Ambos (en paralelo), Vanilla (sin root) o BakaSU (root)"
         type: choice
-        default: "Vanilla"
-        options: ["Vanilla", "BakaSU"]
+        default: "Ambos"
+        options: ["Ambos", "Vanilla", "BakaSU"]
       release_version:
         description: "🏷️ Versión del release (Ej: R1, R2, v1.0)"
         default: "R1"
@@ -21,14 +22,28 @@ on:
         type: choice
         default: "5.15"
         options: ["off", "4.19", "5.4", "5.10", "5.15", "6.1", "6.6"]
-      defconfig:
-        description: "⚙️ Defconfig (ruta dentro de arch/arm64/configs)"
-        default: "vendor/xiaomi/miatoll_defconfig"
-      clang:
-        description: "🧰 Clang: proton (el de siempre) · neutron (24 git) · llvm-23 / llvm-22 (oficial) · android-23 / android-22 · aosp-latest · one4lots · zyc · aosp-12 · aosp-14 · custom"
+      channel:
+        description: "📢 Canal: Auto (main = Estable, otras ramas = Pre-Release) · Estable · Pre-Release · Beta"
         type: choice
-        default: "proton"
-        options: ["proton", "neutron", "llvm-23", "llvm-22", "android-23", "android-22", "aosp-latest", "one4lots", "zyc", "aosp-12", "aosp-14", "custom"]
+        default: "Auto"
+        options: ["Auto", "Estable", "Pre-Release", "Beta"]
+      clang:
+        description: "🧰 Clang (la versión exacta descargada aparece en el resumen, el release y Telegram)"
+        type: choice
+        default: "proton (Clang 13)"
+        options:
+          - "proton (Clang 13)"
+          - "neutron (la más reciente, git)"
+          - "llvm-23 (LLVM 23.1.x oficial)"
+          - "llvm-22 (LLVM 22.1.x oficial)"
+          - "android-23 (Android Clang 23.x)"
+          - "android-22 (Android Clang 22.x)"
+          - "aosp-latest (AOSP main-kernel, la más reciente)"
+          - "one4lots (la más reciente)"
+          - "zyc (la más reciente)"
+          - "aosp-12 (Clang 12.0.5 r416183b)"
+          - "aosp-14 (Clang 14.0.6 r450784d)"
+          - "custom"
       clang_custom:
         description: "🧩 Solo si clang=custom → owner/repo[@rama_o_tag][#subcarpeta] o enlace directo a un .tar.xz/.tar.gz/.tar.zst"
         default: ""
@@ -55,7 +70,7 @@ concurrency:
 
 # Parámetros del kernel gestionados desde un solo sitio (con valores por defecto para tags)
 env:
-  DEFCONFIG: ${{ inputs.defconfig || 'vendor/xiaomi/miatoll_defconfig' }}
+  DEFCONFIG: vendor/xiaomi/miatoll_defconfig
   CLANG_CHOICE: ${{ inputs.clang || 'proton' }}
   CLANG_CUSTOM: ${{ inputs.clang_custom }}
   NO_POLLY: ${{ github.event_name == 'push' && 'true' || inputs.no_polly }}
@@ -66,19 +81,17 @@ jobs:
     name: "🧭 Plan"
     runs-on: ubuntu-latest
     outputs:
-      skip: ${{ steps.p.outputs.skip }}
+      has_builds: ${{ steps.p.outputs.has_builds }}
+      matrix: ${{ steps.p.outputs.matrix }}
       name: ${{ steps.p.outputs.name }}
       slug: ${{ steps.p.outputs.slug }}
-      tag: ${{ steps.p.outputs.tag }}
       version: ${{ steps.p.outputs.version }}
       preset: ${{ steps.p.outputs.preset }}
       preset_idx: ${{ steps.p.outputs.preset_idx }}
-      fp: ${{ steps.p.outputs.fp }}
-      variant: ${{ steps.p.outputs.variant }}
-      kind: ${{ steps.p.outputs.kind }}
-      kind_label: ${{ steps.p.outputs.kind_label }}
+      channel: ${{ steps.p.outputs.channel }}
+      clang_id: ${{ steps.p.outputs.clang_id }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with: { submodules: false }
       - id: p
         name: "🧭 Calcular build"
@@ -89,6 +102,7 @@ jobs:
           IN_VERSION: ${{ inputs.release_version }}
           IN_VARIANT: ${{ inputs.variant }}
           IN_FORCE: ${{ inputs.force }}
+          IN_CHANNEL: ${{ inputs.channel }}
         run: |
           set -euo pipefail
           NAME="$(python3 -c 'import os; s=os.environ.get("IN_NAME") or "ゼロツー002-RTX"; print("".join(c for c in s if c.isalnum() or c in "._-"))')"
@@ -106,52 +120,112 @@ jobs:
             case "${GITHUB_REF_NAME:-}" in root-*) VARIANT=BakaSU ;; *) VARIANT=Vanilla ;; esac
           fi
           case "$VARIANT" in
-            BakaSU)  KIND=BakaSU;  KIND_LABEL="BakaSU (Root)" ;;
-            Vanilla) KIND=Vanilla; KIND_LABEL="Vanilla (Non-Root)" ;;
+            Ambos)   VARIANTS="Vanilla BakaSU" ;;
+            Vanilla|BakaSU) VARIANTS="$VARIANT" ;;
             *) echo "::error::Variante inválida: $VARIANT"; exit 1 ;;
           esac
+          CLANG_CHOICE="${CLANG_CHOICE%% *}"   # "proton (Clang 13)" -> "proton"
           CLANG_FP="$CLANG_CHOICE"
           if [ "$CLANG_CHOICE" = "custom" ]; then CLANG_FP="custom:$CLANG_CUSTOM"; fi
           SHA="$(git rev-parse HEAD)"
-          FP="$VARIANT|$SHA|$NAME|$PRESET|$CLANG_FP"
 
           VERSION="${IN_VERSION:-R1}"
-          TAG="${KIND}-${VERSION}"
+          VERSION="$(V="$VERSION" python3 -c 'import os; print("".join(c for c in os.environ["V"] if c.isalnum() or c in "._-"))')"
+          [ -n "$VERSION" ] || VERSION="R1"
 
-          SKIP=false
-          EXISTING="$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate -q ".[] | select((.body // \"\") | contains(\"android17-fingerprint: $FP\")) | .tag_name" | sed -n '1p' || true)"
-          if [ -n "$EXISTING" ] && [ "${IN_FORCE:-false}" != "true" ]; then
-            SKIP=true
-            echo "::notice::Ya existe un release con este mismo build ($EXISTING). Usa force=true para recompilar."
+          # La versión va pegada al nombre: 5.15.170-Android17-<nombre>-<versión>
+          # (no se duplica si el nombre ya termina en esa versión)
+          case "$NAME" in *"-$VERSION") ;; *) NAME="${NAME}-${VERSION}" ;; esac
+          SLUG="$(NAME="$NAME" python3 -c 'import os,re; s=os.environ["NAME"].encode("ascii", "ignore").decode(); print(re.sub(r"[^A-Za-z0-9._-]", "", s))')"
+          [ -n "$SLUG" ] || SLUG="Android17"
+
+          # Ramas distintas de main: el tag lleva la rama (Next-Vanilla-R1)
+          TAG_PREFIX=""
+          [ "${GITHUB_REF_NAME:-main}" = "main" ] || TAG_PREFIX="${GITHUB_REF_NAME//\//-}-"
+
+          # Canal: Auto = Estable en main, Pre-Release en cualquier otra rama/tag
+          CHANNEL="${IN_CHANNEL:-Auto}"
+          if [ "$CHANNEL" = "Auto" ]; then
+            if [ "${GITHUB_REF_NAME:-main}" = "main" ]; then CHANNEL="Estable"; else CHANNEL="Pre-Release"; fi
+          fi
+          case "$CHANNEL" in
+            Estable|Pre-Release) CH_SUFFIX="" ;;
+            Beta) CH_SUFFIX="-Beta" ;;      # tag propio: una Beta no pisa al Estable/Pre-Release
+            *) echo "::error::Canal inválido: $CHANNEL"; exit 1 ;;
+          esac
+
+          gh api "repos/$GITHUB_REPOSITORY/releases" --paginate > releases.json 2>/dev/null || echo "[]" > releases.json
+
+          # Una entrada de la matriz por variante; se salta la que ya tenga release idéntico
+          ITEMS=()
+          for V in $VARIANTS; do
+            case "$V" in
+              BakaSU)  KIND=BakaSU;  KIND_LABEL="BakaSU (Root)" ;;
+              Vanilla) KIND=Vanilla; KIND_LABEL="Vanilla (Non-Root)" ;;
+            esac
+            TAG="${TAG_PREFIX}${KIND}-${VERSION}${CH_SUFFIX}"
+            FP="$V|$SHA|$NAME|$PRESET|$CLANG_FP|$CHANNEL"
+            EXISTING="$(jq -rs --arg pre "${TAG_PREFIX}${KIND}-" --arg fp "android17-fingerprint: $FP" \
+              '[flatten[] | select((.tag_name | startswith($pre)) and ((.body // "") | contains($fp))) | .tag_name][0] // empty' releases.json || true)"
+            if [ -n "$EXISTING" ] && [ "${IN_FORCE:-false}" != "true" ]; then
+              echo "::notice::$KIND: ya existe un release con este mismo build ($EXISTING). Usa force=true para recompilar."
+              continue
+            fi
+            ITEMS+=("$(jq -cn --arg variant "$V" --arg kind "$KIND" --arg kind_label "$KIND_LABEL" --arg tag "$TAG" --arg fp "$FP" \
+              '{variant:$variant, kind:$kind, kind_label:$kind_label, tag:$tag, fp:$fp}')")
+          done
+          if [ "${#ITEMS[@]}" -gt 0 ]; then
+            MATRIX="$(printf '%s\n' "${ITEMS[@]}" | jq -cs '{include: .}')"
+            HAS=true
+          else
+            MATRIX='{"include":[]}'
+            HAS=false
           fi
           {
-            echo "skip=$SKIP"; echo "name=$NAME"; echo "slug=$SLUG"; echo "tag=$TAG"
-            echo "version=$VERSION"
-            echo "preset=$PRESET"; echo "preset_idx=$IDX"; echo "fp=$FP"
-                      echo "variant=$VARIANT"; echo "kind=$KIND"; echo "kind_label=$KIND_LABEL"
+            echo "has_builds=$HAS"; echo "matrix=$MATRIX"
+            echo "name=$NAME"; echo "slug=$SLUG"; echo "version=$VERSION"
+            echo "preset=$PRESET"; echo "preset_idx=$IDX"; echo "channel=$CHANNEL"; echo "clang_id=$CLANG_CHOICE"
           } >> "$GITHUB_OUTPUT"
 
   build:
-    name: "🔨 Build ${{ needs.plan.outputs.kind }}"
+    name: "🔨 Build ${{ matrix.kind }}"
     needs: plan
-    if: needs.plan.outputs.skip != 'true'
+    if: needs.plan.outputs.has_builds == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     env:
       NAME: ${{ needs.plan.outputs.name }}
       SLUG: ${{ needs.plan.outputs.slug }}
-      TAG: ${{ needs.plan.outputs.tag }}
+      TAG: ${{ matrix.tag }}
       VERSION: ${{ needs.plan.outputs.version }}
       PRESET: ${{ needs.plan.outputs.preset }}
       PRESET_IDX: ${{ needs.plan.outputs.preset_idx }}
-      FP: ${{ needs.plan.outputs.fp }}
-      VARIANT: ${{ needs.plan.outputs.variant }}
-      KIND: ${{ needs.plan.outputs.kind }}
-      KIND_LABEL: ${{ needs.plan.outputs.kind_label }}
+      FP: ${{ matrix.fp }}
+      VARIANT: ${{ matrix.variant }}
+      KIND: ${{ matrix.kind }}
+      KIND_LABEL: ${{ matrix.kind_label }}
+      CHANNEL: ${{ needs.plan.outputs.channel }}
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_NOHASHDIR: "true"
+      CCACHE_COMPILERCHECK: content
+      CCACHE_MAXSIZE: 3G
     steps:
       - name: "📥 Checkout"
-        uses: actions/checkout@v4
-        with: { submodules: recursive, fetch-depth: 10 }
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { submodules: recursive, fetch-depth: 100 }
+
+      - name: "💾 Caché ccache"
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .ccache
+          key: ccache-${{ matrix.kind }}-${{ needs.plan.outputs.clang_id }}-${{ github.ref_name }}-${{ github.sha }}
+          restore-keys: |
+            ccache-${{ matrix.kind }}-${{ needs.plan.outputs.clang_id }}-${{ github.ref_name }}-
+            ccache-${{ matrix.kind }}-${{ needs.plan.outputs.clang_id }}-
 
       - name: "🧹 Preparar entorno"
         run: |
@@ -215,18 +289,32 @@ jobs:
       - name: "🧰 Obtener Clang"
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/fetch-clang.sh
+        run: |
+          set -o pipefail
+          bash scripts/fetch-clang.sh 2>&1 | tee -a "$GITHUB_WORKSPACE/build.log"
+          CLANG_VERSION="$("$HOME/clang/bin/clang" --version | sed -n '1p')"
+          LLD_VERSION="$("$HOME/clang/bin/ld.lld" --version | sed -n '1p')"
+          echo "CLANG_VERSION=$CLANG_VERSION" >> "$GITHUB_ENV"
+          {
+            echo "### 🧰 Toolchain"
+            echo "- Opción: \`$CLANG_CHOICE\`"
+            echo "- Clang: \`$CLANG_VERSION\`"
+            echo "- Linker: \`$LLD_VERSION\`"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: "🔨 Compilar kernel"
         run: |
           set -eo pipefail
+          # Todo lo que sale de este paso queda también en build.log
+          exec > >(tee -a "$GITHUB_WORKSPACE/build.log") 2>&1
           BUILD_START=$(date +%s)
           LLVM_BIN="$HOME/clang/bin"
           export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$LLVM_BIN"
           export KBUILD_BUILD_USER=Android KBUILD_BUILD_HOST=Android KBUILD_BUILD_VERSION=1 KBUILD_BUILD_TIMESTAMP="$BUILD_DATE"
           export HOSTCC=/usr/bin/gcc HOSTCXX=/usr/bin/g++ HOSTLD=/usr/bin/ld
+          ccache -z >/dev/null 2>&1 || true
           MAKE_ARGS=(
-            O=out ARCH=arm64 CC="$LLVM_BIN/clang" LD="$LLVM_BIN/ld.lld" AR="$LLVM_BIN/llvm-ar"
+            O=out ARCH=arm64 CC="ccache $LLVM_BIN/clang" LD="$LLVM_BIN/ld.lld" AR="$LLVM_BIN/llvm-ar"
             NM="$LLVM_BIN/llvm-nm" OBJCOPY="$LLVM_BIN/llvm-objcopy" OBJDUMP="$LLVM_BIN/llvm-objdump" STRIP="$LLVM_BIN/llvm-strip"
             HOSTCC=/usr/bin/gcc HOSTCXX=/usr/bin/g++ HOSTLD=/usr/bin/ld
             CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-
@@ -244,6 +332,8 @@ jobs:
           fi
           make "${MAKE_ARGS[@]}" -j"$(nproc)" Image.gz Image.gz-dtb
           make "${MAKE_ARGS[@]}" -j"$(nproc)" dtbo.img || echo "::warning::dtbo.img not produced"
+
+          echo "::group::ccache"; ccache -s || true; echo "::endgroup::"
 
           # Datos para el mensaje de Telegram
           DUR=$(( $(date +%s) - BUILD_START ))
@@ -263,6 +353,7 @@ jobs:
       - name: "📦 Empaquetar AnyKernel3"
         run: |
           set -euo pipefail
+          exec > >(tee -a "$GITHUB_WORKSPACE/build.log") 2>&1
           ZIP="ZeroTwo-Kernel-5.15.170-${KIND}-${VERSION}.zip"
           KSTRING="$NAME Android17 Kernel for all Xiaomi Miatoll devices (5.15.170-Android17-$NAME)"
 
@@ -346,14 +437,62 @@ jobs:
             echo "BUILD_DAY=$(LC_ALL=C date -u '+%A, %d %B %Y')"
           } >> "$GITHUB_ENV"
 
+      - name: "🧪 Verificar ZIP"
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          fail() { echo "::error::Verificación del ZIP: $*"; exit 1; }
+          IMG=out/arch/arm64/boot/Image.gz
+          [ -s "$IMG" ] || fail "no existe $IMG"
+          SIZE=$(stat -c%s "$IMG")
+          [ "$SIZE" -ge $((4*1024*1024)) ] || fail "Image.gz demasiado pequeña ($SIZE bytes)"
+          zcat "$IMG" > /tmp/Image   # sin tubería: grep -q + pipefail daría falso fallo
+          grep -aqF "5.15.170-Android17-$NAME" /tmp/Image \
+            || fail "el kernel no contiene '5.15.170-Android17-$NAME' (spoof/nombre no aplicados)"
+          LIST="$(unzip -Z1 "$ZIP")"
+          for f in anykernel.sh tools/ak3-core.sh; do
+            grep -qx "$f" <<<"$LIST" || fail "falta $f dentro del ZIP"
+          done
+          grep -qE '^Image\.gz(-dtb)?$' <<<"$LIST" || fail "el ZIP no lleva Image.gz ni Image.gz-dtb"
+          grep -qx 'dtbo.img' <<<"$LIST" || echo "::warning::El ZIP no incluye dtbo.img"
+          echo "✅ ZIP verificado: Image.gz $(awk -v s="$SIZE" 'BEGIN{printf "%.1f MiB", s/1048576}'), nombre y AnyKernel3 correctos"
+
+      - name: "📝 Resumen de cambios"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -uo pipefail
+          # Base: commit del release anterior del mismo tipo (misma rama); si no, el commit previo
+          TAG_PREFIX=""
+          [ "${GITHUB_REF_NAME:-main}" = "main" ] || TAG_PREFIX="${GITHUB_REF_NAME//\//-}-"
+          PREV_SHA="$(gh api "repos/$GH_REPO/releases" -q "[.[] | select(.tag_name != \"$TAG\") | select(.tag_name | startswith(\"${TAG_PREFIX}${KIND}-\"))][0].body // \"\"" 2>/dev/null \
+            | grep -oE 'Source commit: `[0-9a-f]{40}`' | grep -oE '[0-9a-f]{40}' | sed -n '1p' || true)"
+          if [ -n "$PREV_SHA" ] && git cat-file -e "$PREV_SHA^{commit}" 2>/dev/null; then
+            BASE="$PREV_SHA"
+          else
+            BASE="$(git rev-parse HEAD~1 2>/dev/null || git rev-parse HEAD)"
+          fi
+          python3 scripts/changes-summary.py "$BASE" HEAD > changes.md
+          python3 scripts/changes-summary.py "$BASE" HEAD --html > changes.html
+          { echo "### 📝 Cambios"; cat changes.md; } >> "$GITHUB_STEP_SUMMARY"
+          cat changes.md
+
       - name: "🚀 Publicar release"
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
+          CHANGELOG="$(cat changes.md)"
+
           BANNER_URL="https://raw.githubusercontent.com/$GH_REPO/$GITHUB_SHA/.github/assets/banner.png"
-          TITLE="$TAG | ZeroTwo Kernel 5.15.170-Android17-$NAME"
+          case "$CHANNEL" in
+            Estable)     CH_ICON="✅" ;;
+            Pre-Release) CH_ICON="🧪" ;;
+            Beta)        CH_ICON="🅱️" ;;
+          esac
+          TITLE="$CH_ICON [$CHANNEL] $TAG | ZeroTwo Kernel 5.15.170-Android17-$NAME"
 
           # Notas del release en memoria: sin release-notes.md ni .sha
           NOTES="$(cat <<EOF
@@ -366,8 +505,13 @@ jobs:
           ### Kernel information
           - Kernel release: \`5.15.170-Android17-$NAME\`
           - Type: \`$KIND_LABEL\`
+          - Channel: \`$CHANNEL\`
           - Toolchain: \`$TOOLCHAIN\` / \`$LINKER\`
+          - Branch: \`$GITHUB_REF_NAME\`
           - Source commit: \`$GITHUB_SHA\`
+
+          ### Changelog
+          $CHANGELOG
 
           ### File
           - \`$ZIP\` — flashable AnyKernel3 package ($ZIP_SIZE)
@@ -392,79 +536,189 @@ jobs:
 
           echo "RELEASE_URL=$(gh release view "$TAG" --json url -q .url)" >> "$GITHUB_ENV"
 
-      - name: "📣 Notificar Telegram"
-        if: success()
+      - name: "🏷️ Marcar canal del release (Estable / Pre-Release / Beta)"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ "$CHANNEL" = "Estable" ]; then
+            gh release edit "$TAG" --prerelease=false --latest
+          else
+            gh release edit "$TAG" --prerelease --latest=false
+          fi
+
+      - name: "📤 Guardar resultado para Telegram"
+        run: |
+          set -euo pipefail
+          mkdir -p result
+          cp "$ZIP" changes.html result/
+          jq -n --arg kind "$KIND" --arg kind_label "$KIND_LABEL" --arg tag "$TAG" --arg zip "$ZIP" \
+                --arg md5 "$MD5" --arg size "$ZIP_SIZE" --arg images "$IMAGES" --arg toolchain "$TOOLCHAIN" \
+                --arg linker "$LINKER" --arg build_time "$BUILD_TIME" --arg day "$BUILD_DAY" \
+                --arg url "${RELEASE_URL:-}" \
+            '{kind:$kind, kind_label:$kind_label, tag:$tag, zip:$zip, md5:$md5, size:$size, images:$images,
+              toolchain:$toolchain, linker:$linker, build_time:$build_time, day:$day, url:$url}' > result/info.json
+
+      - name: "📦 Subir resultado"
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: result-${{ matrix.kind }}
+          path: result/
+          compression-level: 0
+          retention-days: 7
+
+      - name: "🚨 Avisar fallo por Telegram"
+        if: failure()
         env:
           BOT_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -uo pipefail
+          [ -n "${BOT_TOKEN:-}" ] && [ -n "${CHAT_ID:-}" ] || exit 0
+          LOG="$GITHUB_WORKSPACE/build.log"
+          [ -s "$LOG" ] || echo "(El fallo ocurrió antes de compilar: revisa el log completo en Actions)" > "$LOG"
+
+          # Primeras líneas de error para el mensaje
+          ERRORS="$(grep -nE '(error|Error|ERROR)[: ]|\*\*\*' "$LOG" | grep -v 'Werror\|-Wno-error' | head -n 8 | cut -c1-180)"
+          [ -n "$ERRORS" ] || ERRORS="$(tail -n 8 "$LOG" | cut -c1-180)"
+          escape() { sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
+
+          TEXT="❌ <b>Kernel build failed</b>
+
+          🌿 <b>Branch:</b> ${GITHUB_REF_NAME}
+          🧩 <b>Variant:</b> ${KIND:-?}
+          📢 <b>Channel:</b> ${CHANNEL:-?}
+          🧰 <b>Clang:</b> ${CLANG_CHOICE}$( [ -n "${CLANG_VERSION:-}" ] && printf ' — %s' "$CLANG_VERSION" | escape )
+          📝 <b>Commit:</b> $(git log -1 --pretty=%s 2>/dev/null | escape)
+
+          🧾 <b>Errores:</b>
+          <pre>$(printf '%s\n' "$ERRORS" | escape)</pre>
+          🔎 <a href=\"${RUN_URL}\">Ver ejecución en Actions</a>"
+          # Telegram: máximo 4096 caracteres; si se pasa, mensaje corto (sin cortar etiquetas)
+          [ "${#TEXT}" -le 4000 ] || TEXT="$(printf '❌ <b>Kernel build failed</b>\n\n🌿 <b>Branch:</b> %s\n🔎 <a href="%s">Ver ejecución en Actions</a>' "$GITHUB_REF_NAME" "$RUN_URL")"
+          jq -n --arg c "$CHAT_ID" --arg t "$TEXT" \
+            '{chat_id:$c, text:$t, parse_mode:"HTML", link_preview_options:{is_disabled:true}}' > tg_fail.json
+          API="https://api.telegram.org/bot$BOT_TOKEN"
+          curl -sS -X POST "$API/sendMessage" -H 'Content-Type: application/json' -d @tg_fail.json >/dev/null || true
+
+          # Log del fallo como archivo (últimas 5000 líneas)
+          tail -n 5000 "$LOG" > "build-${GITHUB_REF_NAME}-${GITHUB_RUN_ID}.log"
+          curl -sS -X POST "$API/sendDocument" \
+            -F chat_id="$CHAT_ID" \
+            -F caption="📄 Log del fallo (${GITHUB_REF_NAME})" \
+            -F document=@"build-${GITHUB_REF_NAME}-${GITHUB_RUN_ID}.log" >/dev/null || true
+
+  notify:
+    name: "📣 Notificar Telegram"
+    needs: [plan, build]
+    if: always() && needs.plan.outputs.has_builds == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: "📥 Descargar resultados"
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: result-*
+          path: results
+
+      - name: "📣 Enviar mensaje y ZIPs"
+        env:
+          BOT_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          NAME: ${{ needs.plan.outputs.name }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          CHANNEL: ${{ needs.plan.outputs.channel }}
+          BANNER_URL: https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/.github/assets/banner.png
+          RELEASES_URL: ${{ github.server_url }}/${{ github.repository }}/releases
+          COMMIT_SHA: ${{ github.sha }}
         run: |
           set -uo pipefail
           if [ -z "${BOT_TOKEN:-}" ] || [ -z "${CHAT_ID:-}" ]; then
-            echo "::warning::Faltan los secretos TELEGRAM_TOKEN o TELEGRAM_CHAT_ID. Saltando notificación."
-            exit 0
+            echo "::warning::Faltan TELEGRAM_TOKEN o TELEGRAM_CHAT_ID. Saltando notificación."; exit 0
           fi
+          shopt -s nullglob
+          INFOS=(results/result-*/info.json)
+          if [ "${#INFOS[@]}" -eq 0 ]; then
+            echo "Ninguna variante terminó bien; el aviso de fallo ya se envió desde cada build."; exit 0
+          fi
+          API="https://api.telegram.org/bot$BOT_TOKEN"
 
-          export BANNER_URL="https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/.github/assets/banner.png"
-          export RELEASE_URL="${RELEASE_URL:-https://github.com/${{ github.repository }}/releases/tag/$TAG}"
-          export COMMIT_MSG="$(git log -1 --pretty=%B)"
-
-          python3 - <<'PY'
-          import html, json, os, re
-
+          python3 - "${INFOS[@]}" <<'PY'
+          import html, json, os, re, sys
           env = os.environ
           esc = lambda s: html.escape(s, quote=False)
-
-          def build(commit):
-              return "\n".join([
-                  "✅ <b>Kernel Compiled Successfully</b>",
-                  "",
-                  f"<b>{esc(env['TAG'])} | ZeroTwo Kernel 5.15.170-Android17-{esc(env['NAME'])}</b>",
-                  "",
-                  f"🔩 <b>ToolChain:</b> {esc(env['TOOLCHAIN'])}",
-                  f"🧶 <b>Linker:</b> {esc(env['LINKER'])}",
-                  f"⏳ <b>Build Time:</b> {esc(env['BUILD_TIME'])}",
-                  f"〽️ <b>Zip Size:</b> {esc(env['ZIP_SIZE'])}",
-                  f"📅 <b>Date:</b> {esc(env['BUILD_DAY'])}",
-                  f"📦 <b>Images:</b> {esc(env['IMAGES'])}",
-                  "",
-                  "🔑 <b>MD5SUM</b>",
-                  f"<pre>{esc(env['MD5'])}</pre>",
-                  "",
-                  "📝 <b>Latest commit</b>",
-                  f"<pre>{esc(commit)}</pre>",
-                  "",
-                  "👤 <b>Maintainer:</b> @JG_ryuu",
-                  f"📥 <a href=\"{html.escape(env['RELEASE_URL'])}\">Download here</a>",
-              ])
+          infos = [json.load(open(p)) for p in sys.argv[1:]]
+          infos.sort(key=lambda i: i["kind"] != "Vanilla")      # Vanilla primero
+          first = infos[0]
+          changes_file = os.path.join(os.path.dirname(sys.argv[1]), "changes.html")
+          changes = open(changes_file, encoding="utf-8").read().strip() if os.path.exists(changes_file) else ""
 
           def visible_len(text):
-              # Telegram cuenta en UTF-16 y sin las etiquetas HTML
               plain = html.unescape(re.sub(r"<[^>]+>", "", text))
               return len(plain.encode("utf-16-le")) // 2
 
-          def fit(limit):
-              commit = env.get("COMMIT_MSG", "").strip() or "(no commit message)"
-              text = build(commit)
-              while visible_len(text) > limit and commit:
-                  commit = commit[:-40] if len(commit) > 40 else ""
-                  text = build(commit.rstrip() + "\n…" if commit else "…")
-              return text
+          head = [
+              "✅ <b>Kernel Compiled Successfully</b>",
+              "",
+              f"<b>ZeroTwo Kernel 5.15.170-Android17-{esc(env['NAME'])}</b>",
+              "",
+              f"🌿 <b>Branch:</b> {esc(env['GITHUB_REF_NAME'])}",
+              f"📢 <b>Channel:</b> {esc(env.get('CHANNEL') or '?')}",
+              f"🔩 <b>ToolChain:</b> {esc(first['toolchain'])}",
+              f"🧶 <b>Linker:</b> {esc(first['linker'])}",
+              f"📅 <b>Date:</b> {esc(first['day'])}",
+              "",
+          ]
+          for i in infos:
+              head += [
+                  f"📦 <b>{esc(i['kind_label'])}</b> — {esc(i['size'])} · ⏳ {esc(i['build_time'])}",
+                  f"<code>{esc(i['md5'])}</code>",
+              ]
+          head += ["", "👤 <b>Maintainer:</b> @JG_ryuu",
+                   f"📥 <a href=\"{html.escape(env['RELEASES_URL'])}\">Releases</a>"]
+          caption = "\n".join(head)
+          if visible_len(caption) > 1024:                       # límite de pie de foto
+              caption = "\n".join(head[:9] + head[-2:])
 
-          with open("tg_photo.json", "w", encoding="utf-8") as f:
-              json.dump({"chat_id": env["CHAT_ID"], "photo": env["BANNER_URL"],
-                         "caption": fit(1024), "parse_mode": "HTML"}, f, ensure_ascii=False)
-          with open("tg_text.json", "w", encoding="utf-8") as f:
-              json.dump({"chat_id": env["CHAT_ID"], "text": fit(4096), "parse_mode": "HTML",
-                         "link_preview_options": {"is_disabled": True}}, f, ensure_ascii=False)
+          body = "📝 <b>Cambios en este build</b>\n\n" + (changes or "Sin cambios de código.")
+          while visible_len(body) > 4000:
+              body = body[: int(len(body) * 0.9)].rsplit("\n", 1)[0] + "\n…"
+
+          json.dump({"chat_id": env["CHAT_ID"], "photo": env["BANNER_URL"], "caption": caption,
+                     "parse_mode": "HTML"}, open("tg_photo.json", "w"), ensure_ascii=False)
+          json.dump({"chat_id": env["CHAT_ID"], "text": caption, "parse_mode": "HTML",
+                     "link_preview_options": {"is_disabled": True}}, open("tg_head.json", "w"), ensure_ascii=False)
+          json.dump({"chat_id": env["CHAT_ID"], "text": body, "parse_mode": "HTML",
+                     "link_preview_options": {"is_disabled": True}}, open("tg_changes.json", "w"), ensure_ascii=False)
           PY
 
-          API="https://api.telegram.org/bot$BOT_TOKEN"
-          RESP="$(curl -sS -X POST "$API/sendPhoto" -H 'Content-Type: application/json' -d @tg_photo.json || true)"
-          if echo "$RESP" | jq -e '.ok == true' >/dev/null 2>&1; then
-            echo "Mensaje con banner enviado."
-          else
-            echo "::warning::sendPhoto falló: $(echo "$RESP" | jq -r '.description // "sin respuesta"' 2>/dev/null). Enviando sin banner."
-            RESP="$(curl -sS -X POST "$API/sendMessage" -H 'Content-Type: application/json' -d @tg_text.json || true)"
-            echo "$RESP" | jq -e '.ok == true' >/dev/null 2>&1 \
-              || echo "::warning::sendMessage también falló: $(echo "$RESP" | jq -r '.description // "sin respuesta"' 2>/dev/null)"
+          ok() { jq -e '.ok == true' >/dev/null 2>&1; }
+          post() { curl -sS -X POST "$API/$1" -H 'Content-Type: application/json' -d @"$2"; }
+
+          # 1) Banner + datos (si falla la foto, solo texto)
+          post sendPhoto tg_photo.json | ok || post sendMessage tg_head.json | ok \
+            || echo "::warning::No se pudo enviar el mensaje principal"
+          # 2) Resumen de cambios
+          post sendMessage tg_changes.json | ok || echo "::warning::No se pudo enviar el resumen de cambios"
+
+          # 3) Los ZIPs (Telegram acepta hasta 50 MB por archivo para bots)
+          FILES=(); for d in results/result-*/; do for z in "$d"*.zip; do FILES+=("$z"); done; done
+          SEND=(); for z in "${FILES[@]}"; do
+            if [ "$(stat -c%s "$z")" -le $((50*1024*1024)) ]; then SEND+=("$z")
+            else echo "::warning::$(basename "$z") supera 50 MB; solo se enlaza en el release"; fi
+          done
+          if [ "${#SEND[@]}" -eq 1 ]; then
+            curl -sS -X POST "$API/sendDocument" -F chat_id="$CHAT_ID" \
+              -F document=@"${SEND[0]}" | ok || echo "::warning::No se pudo enviar el ZIP"
+          elif [ "${#SEND[@]}" -gt 1 ]; then
+            ARGS=(); MEDIA="["
+            for n in "${!SEND[@]}"; do
+              ARGS+=(-F "f$n=@${SEND[$n]}")
+              [ "$n" -gt 0 ] && MEDIA+=","
+              MEDIA+="{\"type\":\"document\",\"media\":\"attach://f$n\"}"
+            done
+            MEDIA+="]"
+            curl -sS -X POST "$API/sendMediaGroup" -F chat_id="$CHAT_ID" -F media="$MEDIA" "${ARGS[@]}" | ok \
+              || echo "::warning::No se pudieron enviar los ZIPs"
           fi
