@@ -47,12 +47,9 @@ PATCH_VBMETA_FLAG=auto;
 # boot install
 dump_boot;
 
-# Set default governor to sugov_ext in init rc if present
-for init in $RAMDISK/init*.rc; do
-  [ -f "$init" ] || continue
-  replace_string "$init" "scaling_governor \"schedutil\"" "scaling_governor \"sugov_ext\""
-  replace_string "$init" "scaling_governor schedutil" "scaling_governor sugov_ext"
-done
+# No ramdisk edits or module injection needed (rootless 17S kernel).
+# The default governor comes from the defconfig
+# (CONFIG_CPU_FREQ_DEFAULT_GOV_*), not from the ramdisk.
 
 write_boot;
 ## end boot install
