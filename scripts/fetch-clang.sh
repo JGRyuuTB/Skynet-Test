@@ -10,6 +10,7 @@
 set -euo pipefail
 
 CLANG_CHOICE="${CLANG_CHOICE:-proton}"
+CLANG_CHOICE="${CLANG_CHOICE%% *}"         # "proton (Clang 13)" -> "proton"
 CLANG_CUSTOM="${CLANG_CUSTOM:-}"
 DEST="$HOME/clang"
 WORK="$HOME/clang-dl"
