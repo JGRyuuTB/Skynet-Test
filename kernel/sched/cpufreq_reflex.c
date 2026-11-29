@@ -76,6 +76,7 @@ struct reflex_policy {
 	s64			down_rate_delay_ns;
 	unsigned int		next_freq;
 	unsigned int		cached_raw_freq;
+	unsigned int		prev_cached_raw_freq;
 
 	struct irq_work		irq_work;
 	struct kthread_work	work;
@@ -119,20 +120,42 @@ static bool reflex_should_update_freq(struct reflex_policy *rx_policy, u64 time)
 {
 	s64 delta_ns;
 
-	if (rx_policy->need_freq_update)
+	if (rx_policy->policy->fast_switch_enabled &&
+	    !cpufreq_can_do_remote_dvfs(rx_policy->policy))
+		return false;
+
+	if (unlikely(rx_policy->need_freq_update)) {
+		/* Must be cleared, otherwise rate limits are bypassed forever */
+		rx_policy->need_freq_update = false;
+		rx_policy->next_freq = UINT_MAX;
+		return true;
+	}
+
+	if (rx_policy->work_in_progress)
 		return true;
 
 	delta_ns = time - rx_policy->last_freq_update_time;
+	return delta_ns >= rx_policy->min_rate_limit_ns;
+}
 
-	if (delta_ns < rx_policy->up_rate_delay_ns) {
-		unsigned int next = rx_policy->next_freq;
-		unsigned int cur  = rx_policy->policy->cur;
+/* Separate up/down rate limits, applied once the direction is known. */
+static bool reflex_up_down_rate_limit(struct reflex_policy *rx_policy,
+				      u64 time, unsigned int next_freq)
+{
+	s64 delta_ns = time - rx_policy->last_freq_update_time;
 
-		if (next < cur)
-			return delta_ns >= rx_policy->down_rate_delay_ns;
+	if (rx_policy->next_freq == UINT_MAX)
 		return false;
-	}
-	return true;
+
+	if (next_freq > rx_policy->next_freq &&
+	    delta_ns < rx_policy->up_rate_delay_ns)
+		return true;
+
+	if (next_freq < rx_policy->next_freq &&
+	    delta_ns < rx_policy->down_rate_delay_ns)
+		return true;
+
+	return false;
 }
 
 static unsigned int reflex_get_next_freq(struct reflex_policy *rx_policy,
@@ -159,23 +182,23 @@ static unsigned int reflex_get_next_freq(struct reflex_policy *rx_policy,
 
 	freq = clamp(freq, policy->min, policy->max);
 
-	if (freq == rx_policy->cached_raw_freq)
+	if (freq == rx_policy->cached_raw_freq &&
+	    rx_policy->next_freq != UINT_MAX)
 		return rx_policy->next_freq;
 
+	rx_policy->prev_cached_raw_freq = rx_policy->cached_raw_freq;
 	rx_policy->cached_raw_freq = freq;
 	return cpufreq_driver_resolve_freq(policy, freq);
 }
 
 static void reflex_get_util(unsigned long *util, unsigned long *max, int cpu)
 {
-	struct rq *rq = cpu_rq(cpu);
-	unsigned long cfs_max;
 	struct reflex_cpu *loadcpu = &per_cpu(reflex_cpu, cpu);
+	unsigned long cfs_max;
 
 	cfs_max = arch_scale_cpu_capacity(NULL, cpu);
-	*util   = min(rq->cfs.avg.util_avg, cfs_max);
 	*max    = cfs_max;
-	*util   = boosted_cpu_util(cpu, &loadcpu->walt_load);
+	*util   = min(boosted_cpu_util(cpu, &loadcpu->walt_load), cfs_max);
 }
 
 /* ------------------------------------------------------------------ */
@@ -244,20 +267,32 @@ static void reflex_update_commit(struct reflex_policy *rx_policy, u64 time,
 				 unsigned int next_freq)
 {
 	struct cpufreq_policy *policy = rx_policy->policy;
+	unsigned int cpu;
 
+	if (rx_policy->next_freq == next_freq)
+		return;
+
+	if (reflex_up_down_rate_limit(rx_policy, time, next_freq)) {
+		rx_policy->cached_raw_freq = rx_policy->prev_cached_raw_freq;
+		return;
+	}
+
+	rx_policy->next_freq = next_freq;
 	rx_policy->last_freq_update_time = time;
 
 	if (policy->fast_switch_enabled) {
-		if (rx_policy->next_freq == next_freq)
+		next_freq = cpufreq_driver_fast_switch(policy, next_freq);
+		if (!next_freq)
 			return;
-		rx_policy->next_freq = next_freq;
-		cpufreq_driver_fast_switch(policy, next_freq);
+
+		/* Without this scaling_cur_freq stays frozen (DevCheck) */
+		policy->cur = next_freq;
+		for_each_cpu(cpu, policy->cpus)
+			trace_cpu_frequency(next_freq, cpu);
 	} else {
-		rx_policy->next_freq = next_freq;
-		if (!use_pelt() || !rx_policy->work_in_progress) {
+		if (use_pelt())
 			rx_policy->work_in_progress = true;
-			irq_work_queue(&rx_policy->irq_work);
-		}
+		irq_work_queue(&rx_policy->irq_work);
 	}
 }
 
@@ -285,7 +320,7 @@ static void reflex_update_single(struct update_util_data *hook, u64 time,
 		return;
 
 	if (flags & SCHED_CPUFREQ_RT_DL) {
-		rx_policy->cached_raw_freq = 0;
+		rx_policy->cached_raw_freq = rx_policy->prev_cached_raw_freq;
 		next_f = policy->cpuinfo.max_freq;
 	} else {
 		reflex_get_util(&util, &max, rx_cpu->cpu);
@@ -308,11 +343,16 @@ static unsigned int reflex_next_freq_shared(struct reflex_cpu *rx_cpu, u64 time)
 		unsigned long j_util, j_max;
 		s64 delta_ns;
 
+		/* CPU idle for > 1 tick: ignore its stale util */
 		delta_ns = time - j_rx_cpu->last_update;
-		if (delta_ns > TICK_NSEC)
+		if (delta_ns > TICK_NSEC) {
 			j_rx_cpu->iowait_boost = 0;
+			j_rx_cpu->iowait_boost_pending = false;
+			continue;
+		}
 
-		reflex_get_util(&j_util, &j_max, j);
+		j_util = j_rx_cpu->util;
+		j_max  = j_rx_cpu->max;
 		reflex_iowait_boost(j_rx_cpu, &j_util, &j_max);
 
 		if (j_util * max > j_max * util) {
@@ -330,23 +370,33 @@ static void reflex_update_shared(struct update_util_data *hook, u64 time,
 	struct reflex_cpu *rx_cpu =
 		container_of(hook, struct reflex_cpu, update_util);
 	struct reflex_policy *rx_policy = rx_cpu->rx_policy;
+	unsigned long util, max;
 	unsigned int next_f;
+
+	if (flags & SCHED_CPUFREQ_PL)
+		return;
+
+	reflex_get_util(&util, &max, rx_cpu->cpu);
+
+	/* Don't pin max freq on every RT/DL enqueue (battery) */
+	flags &= ~SCHED_CPUFREQ_RT_DL;
 
 	raw_spin_lock(&rx_policy->update_lock);
 
-	if (flags & SCHED_CPUFREQ_PL) {
-		raw_spin_unlock(&rx_policy->update_lock);
-		return;
-	}
+	rx_cpu->util  = util;
+	rx_cpu->max   = max;
+	rx_cpu->flags = flags;
 
 	reflex_set_iowait_boost(rx_cpu, time, flags);
 	rx_cpu->last_update = time;
 
 	if (reflex_should_update_freq(rx_policy, time) &&
 	    !(flags & SCHED_CPUFREQ_CONTINUE)) {
-		if (flags & SCHED_CPUFREQ_RT_DL)
+		if (flags & SCHED_CPUFREQ_RT_DL) {
 			next_f = rx_policy->policy->cpuinfo.max_freq;
-		else
+			rx_policy->cached_raw_freq =
+				rx_policy->prev_cached_raw_freq;
+		} else
 			next_f = reflex_next_freq_shared(rx_cpu, time);
 
 		reflex_update_commit(rx_policy, time, next_f);
@@ -560,10 +610,14 @@ static int reflex_kthread_create(struct reflex_policy *rx_policy)
 	struct cpufreq_policy *policy = rx_policy->policy;
 	int ret;
 
+	/* kthread only required for the slow path */
+	if (policy->fast_switch_enabled)
+		return 0;
+
 	kthread_init_work(&rx_policy->work, reflex_work);
 	kthread_init_worker(&rx_policy->worker);
 	thread = kthread_create(kthread_worker_fn, &rx_policy->worker,
-				"reflex:%d", policy->cpu);
+				"reflex:%d", cpumask_first(policy->related_cpus));
 	if (IS_ERR(thread)) {
 		pr_err("failed to create reflex thread: %ld\n", PTR_ERR(thread));
 		return PTR_ERR(thread);
@@ -577,7 +631,8 @@ static int reflex_kthread_create(struct reflex_policy *rx_policy)
 	}
 
 	rx_policy->thread = thread;
-	kthread_bind_mask(thread, policy->related_cpus);
+	if (!policy->dvfs_possible_from_any_cpu)
+		kthread_bind_mask(thread, policy->related_cpus);
 	init_irq_work(&rx_policy->irq_work, reflex_irq_work);
 	mutex_init(&rx_policy->work_lock);
 	wake_up_process(thread);
@@ -586,6 +641,9 @@ static int reflex_kthread_create(struct reflex_policy *rx_policy)
 
 static void reflex_kthread_stop(struct reflex_policy *rx_policy)
 {
+	if (!rx_policy->thread)
+		return;
+
 	kthread_flush_worker(&rx_policy->worker);
 	kthread_stop(rx_policy->thread);
 	mutex_destroy(&rx_policy->work_lock);
@@ -603,7 +661,7 @@ reflex_tunables_alloc(struct reflex_policy *rx_policy)
 		tunables->down_rate_limit_us = REFLEX_DEFAULT_DOWN_RATE_LIMIT_US;
 		tunables->aggression         = REFLEX_DEFAULT_AGGRESSION;
 		tunables->boost_freq         = REFLEX_DEFAULT_BOOST_FREQ;
-		tunables->iowait_boost_enable = true;
+		tunables->iowait_boost_enable = false;
 	}
 	return tunables;
 }
@@ -621,15 +679,21 @@ static int reflex_init(struct cpufreq_policy *policy)
 	struct reflex_tunables *tunables;
 	int ret = 0;
 
-	rx_policy = reflex_policy_alloc(policy);
-	if (!rx_policy)
-		return -ENOMEM;
+	if (policy->governor_data)
+		return -EBUSY;
 
-	if (!policy->fast_switch_enabled) {
-		ret = reflex_kthread_create(rx_policy);
-		if (ret)
-			goto free_rx_policy;
+	/* Enable fast switching first (same order as schedutil) */
+	cpufreq_enable_fast_switch(policy);
+
+	rx_policy = reflex_policy_alloc(policy);
+	if (!rx_policy) {
+		ret = -ENOMEM;
+		goto disable_fast_switch;
 	}
+
+	ret = reflex_kthread_create(rx_policy);
+	if (ret)
+		goto free_rx_policy;
 
 	mutex_lock(&global_reflex_tunables_lock);
 
@@ -666,17 +730,18 @@ static int reflex_init(struct cpufreq_policy *policy)
 
 out:
 	mutex_unlock(&global_reflex_tunables_lock);
-	cpufreq_enable_fast_switch(policy);
 	return 0;
 
 fail:
+	policy->governor_data = NULL;
 	reflex_tunables_free(tunables);
 stop_kthread:
-	if (!policy->fast_switch_enabled)
-		reflex_kthread_stop(rx_policy);
-free_rx_policy:
+	reflex_kthread_stop(rx_policy);
 	mutex_unlock(&global_reflex_tunables_lock);
+free_rx_policy:
 	reflex_policy_free(rx_policy);
+disable_fast_switch:
+	cpufreq_disable_fast_switch(policy);
 	pr_err("initialization failed (error %d)\n", ret);
 	return ret;
 }
@@ -687,8 +752,6 @@ static void reflex_exit(struct cpufreq_policy *policy)
 	struct reflex_tunables *tunables = rx_policy->tunables;
 	unsigned int count;
 
-	cpufreq_disable_fast_switch(policy);
-
 	mutex_lock(&global_reflex_tunables_lock);
 	count = gov_attr_set_put(&tunables->attr_set, &rx_policy->tunables_hook);
 	policy->governor_data = NULL;
@@ -696,9 +759,9 @@ static void reflex_exit(struct cpufreq_policy *policy)
 		reflex_tunables_free(tunables);
 	mutex_unlock(&global_reflex_tunables_lock);
 
-	if (!policy->fast_switch_enabled)
-		reflex_kthread_stop(rx_policy);
+	reflex_kthread_stop(rx_policy);
 	reflex_policy_free(rx_policy);
+	cpufreq_disable_fast_switch(policy);
 }
 
 static int reflex_start(struct cpufreq_policy *policy)
@@ -717,6 +780,7 @@ static int reflex_start(struct cpufreq_policy *policy)
 	rx_policy->work_in_progress      = false;
 	rx_policy->need_freq_update      = false;
 	rx_policy->cached_raw_freq       = 0;
+	rx_policy->prev_cached_raw_freq  = 0;
 
 	for_each_cpu(cpu, policy->cpus) {
 		struct reflex_cpu *rx_cpu = &per_cpu(reflex_cpu, cpu);
@@ -724,6 +788,7 @@ static int reflex_start(struct cpufreq_policy *policy)
 		memset(rx_cpu, 0, sizeof(*rx_cpu));
 		rx_cpu->rx_policy        = rx_policy;
 		rx_cpu->cpu              = cpu;
+		rx_cpu->max              = arch_scale_cpu_capacity(NULL, cpu);
 		rx_cpu->iowait_boost_max = policy->cpuinfo.max_freq;
 	}
 
@@ -759,11 +824,23 @@ static void reflex_stop(struct cpufreq_policy *policy)
 static void reflex_limits(struct cpufreq_policy *policy)
 {
 	struct reflex_policy *rx_policy = policy->governor_data;
+	unsigned long flags;
+	unsigned int ret;
+	int cpu;
 
 	if (!policy->fast_switch_enabled) {
 		mutex_lock(&rx_policy->work_lock);
 		cpufreq_policy_apply_limits(policy);
 		mutex_unlock(&rx_policy->work_lock);
+	} else {
+		raw_spin_lock_irqsave(&rx_policy->update_lock, flags);
+		ret = cpufreq_policy_apply_limits_fast(policy);
+		if (ret && policy->cur != ret) {
+			policy->cur = ret;
+			for_each_cpu(cpu, policy->cpus)
+				trace_cpu_frequency(ret, cpu);
+		}
+		raw_spin_unlock_irqrestore(&rx_policy->update_lock, flags);
 	}
 
 	rx_policy->need_freq_update = true;
