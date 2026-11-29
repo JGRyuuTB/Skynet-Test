@@ -48,6 +48,8 @@ PATCH_VBMETA_FLAG=auto;
 dump_boot;
 
 # No ramdisk edits or module injection needed (rootless 17S kernel).
+# The default governor comes from the defconfig
+# (CONFIG_CPU_FREQ_DEFAULT_GOV_*), not from the ramdisk.
 
 write_boot;
 ## end boot install

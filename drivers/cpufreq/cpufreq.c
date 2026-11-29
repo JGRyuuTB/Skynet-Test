@@ -600,6 +600,11 @@ static struct cpufreq_governor *find_governor(const char *str_governor)
 /**
  * cpufreq_parse_governor - parse a governor string
  */
+#ifdef CONFIG_CPU_FREQ_DEFAULT_GOV_SUGOV_EXT
+static bool force_sugov_ext = true;
+module_param(force_sugov_ext, bool, 0644);
+#endif
+
 static int cpufreq_parse_governor(char *str_governor, unsigned int *policy,
 				struct cpufreq_governor **governor)
 {
@@ -631,6 +636,22 @@ static int cpufreq_parse_governor(char *str_governor, unsigned int *policy,
 			if (ret == 0)
 				t = find_governor(str_governor);
 		}
+
+#ifdef CONFIG_CPU_FREQ_DEFAULT_GOV_SUGOV_EXT
+		/*
+		 * The ROM (init rc / post_boot / perf HAL) writes "schedutil"
+		 * to scaling_governor during boot. Redirect it to sugov_ext
+		 * while force_sugov_ext is set. To choose schedutil by hand:
+		 *   echo 0 > /sys/module/cpufreq/parameters/force_sugov_ext
+		 */
+		if (t && force_sugov_ext &&
+		    !strncasecmp(t->name, "schedutil", CPUFREQ_NAME_LEN)) {
+			struct cpufreq_governor *ext = find_governor("sugov_ext");
+
+			if (ext)
+				t = ext;
+		}
+#endif
 
 		if (t != NULL) {
 			*governor = t;
