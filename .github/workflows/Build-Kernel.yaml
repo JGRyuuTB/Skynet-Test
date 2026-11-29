@@ -116,10 +116,13 @@ jobs:
           FP="$VARIANT|$SHA|$NAME|$PRESET|$CLANG_FP"
 
           VERSION="${IN_VERSION:-R1}"
-          TAG="${KIND}-${VERSION}"
+          # Ramas distintas de main: el tag lleva la rama (Next-Vanilla-R1)
+          TAG_PREFIX=""
+          [ "${GITHUB_REF_NAME:-main}" = "main" ] || TAG_PREFIX="${GITHUB_REF_NAME//\//-}-"
+          TAG="${TAG_PREFIX}${KIND}-${VERSION}"
 
           SKIP=false
-          EXISTING="$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate -q ".[] | select((.body // \"\") | contains(\"android17-fingerprint: $FP\")) | .tag_name" | sed -n '1p' || true)"
+          EXISTING="$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate -q ".[] | select((.tag_name | startswith(\"${TAG_PREFIX}${KIND}-\")) and ((.body // \"\") | contains(\"android17-fingerprint: $FP\"))) | .tag_name" | sed -n '1p' || true)"
           if [ -n "$EXISTING" ] && [ "${IN_FORCE:-false}" != "true" ]; then
             SKIP=true
             echo "::notice::Ya existe un release con este mismo build ($EXISTING). Usa force=true para recompilar."
@@ -376,7 +379,9 @@ jobs:
           set -euo pipefail
 
           # Changelog: commits desde el release anterior del mismo tipo
-          PREV_SHA="$(gh api "repos/$GH_REPO/releases" -q "[.[] | select(.tag_name != \"$TAG\") | select(.tag_name | startswith(\"$KIND-\"))][0].body // \"\"" \
+          TAG_PREFIX=""
+          [ "${GITHUB_REF_NAME:-main}" = "main" ] || TAG_PREFIX="${GITHUB_REF_NAME//\//-}-"
+          PREV_SHA="$(gh api "repos/$GH_REPO/releases" -q "[.[] | select(.tag_name != \"$TAG\") | select(.tag_name | startswith(\"${TAG_PREFIX}${KIND}-\"))][0].body // \"\"" \
             | grep -oE 'Source commit: `[0-9a-f]{40}`' | grep -oE '[0-9a-f]{40}' | sed -n '1p' || true)"
           if [ -n "$PREV_SHA" ] && git cat-file -e "$PREV_SHA^{commit}" 2>/dev/null; then
             CHANGELOG="$(git log --no-merges --pretty='- %s' -n 30 "$PREV_SHA..$GITHUB_SHA")"
@@ -428,6 +433,13 @@ jobs:
             --notes "$NOTES"
 
           echo "RELEASE_URL=$(gh release view "$TAG" --json url -q .url)" >> "$GITHUB_ENV"
+
+      - name: "🏷️ Marcar como pre-release (ramas de prueba)"
+        if: github.ref_name != 'main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release edit "$TAG" --prerelease --latest=false
 
       - name: "📣 Notificar Telegram"
         if: success()
@@ -534,8 +546,8 @@ jobs:
           🧾 <b>Errores:</b>
           <pre>$(printf '%s\n' "$ERRORS" | escape)</pre>
           🔎 <a href=\"${RUN_URL}\">Ver ejecución en Actions</a>"
-          # Telegram: máximo 4096 caracteres
-          TEXT="${TEXT:0:4000}"
+          # Telegram: máximo 4096 caracteres; si se pasa, mensaje corto (sin cortar etiquetas)
+          [ "${#TEXT}" -le 4000 ] || TEXT="$(printf '❌ <b>Kernel build failed</b>\n\n🌿 <b>Branch:</b> %s\n🔎 <a href="%s">Ver ejecución en Actions</a>' "$GITHUB_REF_NAME" "$RUN_URL")"
           jq -n --arg c "$CHAT_ID" --arg t "$TEXT" \
             '{chat_id:$c, text:$t, parse_mode:"HTML", link_preview_options:{is_disabled:true}}' > tg_fail.json
           API="https://api.telegram.org/bot$BOT_TOKEN"
