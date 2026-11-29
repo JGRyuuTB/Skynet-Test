@@ -23,6 +23,15 @@
 #include <linux/sched/sysctl.h>
 #include "../../kernel/sched/sched.h"
 
+static inline bool use_pelt(void)
+{
+#ifdef CONFIG_SCHED_WALT
+	return (!sysctl_sched_use_walt_cpu_util || walt_disabled);
+#else
+	return true;
+#endif
+}
+
 #define SUGOV_EXT_KTHREAD_PRIORITY	50
 #define SUGOV_EXT_DEFAULT_HISPEED_LOAD	90
 #define SUGOV_EXT_DEFAULT_UP_RATE_LIMIT_US	500
@@ -388,30 +397,46 @@ static ssize_t name##_show(struct gov_attr_set *attr_set, char *buf) \
 	return sprintf(buf, "%u\n", t->name); \
 }
 
-#define store_rate_attr(name) \
-static ssize_t name##_store(struct gov_attr_set *attr_set, \
-			    const char *buf, size_t count) \
-{ \
-	struct sugov_ext_tunables *t = to_sugov_ext_tunables(attr_set); \
-	struct sugov_ext_policy *sg_policy; \
-	unsigned int val; \
-	if (kstrtouint(buf, 10, &val)) \
-		return -EINVAL; \
-	t->name = val; \
-	list_for_each_entry(sg_policy, &attr_set->policy_list, tunables_hook) { \
-		sg_policy->name##_ns = val * NSEC_PER_USEC; \
-		update_min_rate_limit_ns(sg_policy); \
-	} \
-	return count; \
-}
-
 show_attr(up_rate_limit_us)
 show_attr(down_rate_limit_us)
 show_attr(hispeed_freq)
 show_attr(hispeed_load)
 
-store_rate_attr(up_rate_limit_us)
-store_rate_attr(down_rate_limit_us)
+static ssize_t up_rate_limit_us_store(struct gov_attr_set *attr_set,
+				      const char *buf, size_t count)
+{
+	struct sugov_ext_tunables *t = to_sugov_ext_tunables(attr_set);
+	struct sugov_ext_policy *sg_policy;
+	unsigned int val;
+
+	if (kstrtouint(buf, 10, &val))
+		return -EINVAL;
+
+	t->up_rate_limit_us = val;
+	list_for_each_entry(sg_policy, &attr_set->policy_list, tunables_hook) {
+		sg_policy->up_rate_delay_ns = val * NSEC_PER_USEC;
+		update_min_rate_limit_ns(sg_policy);
+	}
+	return count;
+}
+
+static ssize_t down_rate_limit_us_store(struct gov_attr_set *attr_set,
+					const char *buf, size_t count)
+{
+	struct sugov_ext_tunables *t = to_sugov_ext_tunables(attr_set);
+	struct sugov_ext_policy *sg_policy;
+	unsigned int val;
+
+	if (kstrtouint(buf, 10, &val))
+		return -EINVAL;
+
+	t->down_rate_limit_us = val;
+	list_for_each_entry(sg_policy, &attr_set->policy_list, tunables_hook) {
+		sg_policy->down_rate_delay_ns = val * NSEC_PER_USEC;
+		update_min_rate_limit_ns(sg_policy);
+	}
+	return count;
+}
 
 static ssize_t hispeed_freq_store(struct gov_attr_set *attr_set,
 				  const char *buf, size_t count)

@@ -25,6 +25,15 @@
 #include <linux/sched/sysctl.h>
 #include "../../kernel/sched/sched.h"
 
+static inline bool use_pelt(void)
+{
+#ifdef CONFIG_SCHED_WALT
+	return (!sysctl_sched_use_walt_cpu_util || walt_disabled);
+#else
+	return true;
+#endif
+}
+
 #define REFLEX_KTHREAD_PRIORITY		50
 #define REFLEX_DEFAULT_UP_RATE_LIMIT_US		0	/* no limit on way up  */
 #define REFLEX_DEFAULT_DOWN_RATE_LIMIT_US	20000
