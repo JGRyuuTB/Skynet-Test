@@ -740,6 +740,7 @@ static void sugov_ext_limits(struct cpufreq_policy *policy)
 
 static struct cpufreq_governor sugov_ext_governor = {
 	.name		= "sugov_ext",
+	.dynamic_switching = true,
 	.init		= sugov_ext_init,
 	.exit		= sugov_ext_exit,
 	.start		= sugov_ext_start,

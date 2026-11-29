@@ -771,6 +771,7 @@ static void reflex_limits(struct cpufreq_policy *policy)
 
 static struct cpufreq_governor reflex_governor = {
 	.name		= "reflex",
+	.dynamic_switching = true,
 	.init		= reflex_init,
 	.exit		= reflex_exit,
 	.start		= reflex_start,
