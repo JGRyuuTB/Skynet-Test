@@ -1,5 +1,5 @@
 name: Android17 - Build Kernel
-run-name: "${{ inputs.variant || 'Tag' }} ${{ inputs.release_version || github.ref_name }} · ${{ inputs.clang || 'proton' }} · ${{ github.ref_name }}"
+run-name: "${{ inputs.variant || 'Tag' }} ${{ inputs.release_version || github.ref_name }} · ${{ inputs.channel || 'Auto' }} · ${{ inputs.clang || 'proton' }} · ${{ github.ref_name }}"
 
 on:
   workflow_dispatch:
@@ -22,9 +22,11 @@ on:
         type: choice
         default: "5.15"
         options: ["off", "4.19", "5.4", "5.10", "5.15", "6.1", "6.6"]
-      defconfig:
-        description: "⚙️ Defconfig (ruta dentro de arch/arm64/configs)"
-        default: "vendor/xiaomi/miatoll_defconfig"
+      channel:
+        description: "📢 Canal: Auto (main = Estable, otras ramas = Pre-Release) · Estable · Pre-Release · Beta"
+        type: choice
+        default: "Auto"
+        options: ["Auto", "Estable", "Pre-Release", "Beta"]
       clang:
         description: "🧰 Clang (la versión exacta descargada aparece en el resumen, el release y Telegram)"
         type: choice
@@ -68,7 +70,7 @@ concurrency:
 
 # Parámetros del kernel gestionados desde un solo sitio (con valores por defecto para tags)
 env:
-  DEFCONFIG: ${{ inputs.defconfig || 'vendor/xiaomi/miatoll_defconfig' }}
+  DEFCONFIG: vendor/xiaomi/miatoll_defconfig
   CLANG_CHOICE: ${{ inputs.clang || 'proton' }}
   CLANG_CUSTOM: ${{ inputs.clang_custom }}
   NO_POLLY: ${{ github.event_name == 'push' && 'true' || inputs.no_polly }}
@@ -86,6 +88,7 @@ jobs:
       version: ${{ steps.p.outputs.version }}
       preset: ${{ steps.p.outputs.preset }}
       preset_idx: ${{ steps.p.outputs.preset_idx }}
+      channel: ${{ steps.p.outputs.channel }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with: { submodules: false }
@@ -98,6 +101,7 @@ jobs:
           IN_VERSION: ${{ inputs.release_version }}
           IN_VARIANT: ${{ inputs.variant }}
           IN_FORCE: ${{ inputs.force }}
+          IN_CHANNEL: ${{ inputs.channel }}
         run: |
           set -euo pipefail
           NAME="$(python3 -c 'import os; s=os.environ.get("IN_NAME") or "ゼロツー002-RTX"; print("".join(c for c in s if c.isalnum() or c in "._-"))')"
@@ -138,6 +142,17 @@ jobs:
           TAG_PREFIX=""
           [ "${GITHUB_REF_NAME:-main}" = "main" ] || TAG_PREFIX="${GITHUB_REF_NAME//\//-}-"
 
+          # Canal: Auto = Estable en main, Pre-Release en cualquier otra rama/tag
+          CHANNEL="${IN_CHANNEL:-Auto}"
+          if [ "$CHANNEL" = "Auto" ]; then
+            if [ "${GITHUB_REF_NAME:-main}" = "main" ]; then CHANNEL="Estable"; else CHANNEL="Pre-Release"; fi
+          fi
+          case "$CHANNEL" in
+            Estable|Pre-Release) CH_SUFFIX="" ;;
+            Beta) CH_SUFFIX="-Beta" ;;      # tag propio: una Beta no pisa al Estable/Pre-Release
+            *) echo "::error::Canal inválido: $CHANNEL"; exit 1 ;;
+          esac
+
           gh api "repos/$GITHUB_REPOSITORY/releases" --paginate > releases.json 2>/dev/null || echo "[]" > releases.json
 
           # Una entrada de la matriz por variante; se salta la que ya tenga release idéntico
@@ -147,8 +162,8 @@ jobs:
               BakaSU)  KIND=BakaSU;  KIND_LABEL="BakaSU (Root)" ;;
               Vanilla) KIND=Vanilla; KIND_LABEL="Vanilla (Non-Root)" ;;
             esac
-            TAG="${TAG_PREFIX}${KIND}-${VERSION}"
-            FP="$V|$SHA|$NAME|$PRESET|$CLANG_FP"
+            TAG="${TAG_PREFIX}${KIND}-${VERSION}${CH_SUFFIX}"
+            FP="$V|$SHA|$NAME|$PRESET|$CLANG_FP|$CHANNEL"
             EXISTING="$(jq -rs --arg pre "${TAG_PREFIX}${KIND}-" --arg fp "android17-fingerprint: $FP" \
               '[flatten[] | select((.tag_name | startswith($pre)) and ((.body // "") | contains($fp))) | .tag_name][0] // empty' releases.json || true)"
             if [ -n "$EXISTING" ] && [ "${IN_FORCE:-false}" != "true" ]; then
@@ -168,7 +183,7 @@ jobs:
           {
             echo "has_builds=$HAS"; echo "matrix=$MATRIX"
             echo "name=$NAME"; echo "slug=$SLUG"; echo "version=$VERSION"
-            echo "preset=$PRESET"; echo "preset_idx=$IDX"
+            echo "preset=$PRESET"; echo "preset_idx=$IDX"; echo "channel=$CHANNEL"
           } >> "$GITHUB_OUTPUT"
 
   build:
@@ -191,6 +206,7 @@ jobs:
       VARIANT: ${{ matrix.variant }}
       KIND: ${{ matrix.kind }}
       KIND_LABEL: ${{ matrix.kind_label }}
+      CHANNEL: ${{ needs.plan.outputs.channel }}
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_BASEDIR: ${{ github.workspace }}
       CCACHE_NOHASHDIR: "true"
@@ -470,7 +486,12 @@ jobs:
           CHANGELOG="$(cat changes.md)"
 
           BANNER_URL="https://raw.githubusercontent.com/$GH_REPO/$GITHUB_SHA/.github/assets/banner.png"
-          TITLE="$TAG | ZeroTwo Kernel 5.15.170-Android17-$NAME"
+          case "$CHANNEL" in
+            Estable)     CH_ICON="✅" ;;
+            Pre-Release) CH_ICON="🧪" ;;
+            Beta)        CH_ICON="🅱️" ;;
+          esac
+          TITLE="$CH_ICON [$CHANNEL] $TAG | ZeroTwo Kernel 5.15.170-Android17-$NAME"
 
           # Notas del release en memoria: sin release-notes.md ni .sha
           NOTES="$(cat <<EOF
@@ -483,6 +504,7 @@ jobs:
           ### Kernel information
           - Kernel release: \`5.15.170-Android17-$NAME\`
           - Type: \`$KIND_LABEL\`
+          - Channel: \`$CHANNEL\`
           - Toolchain: \`$TOOLCHAIN\` / \`$LINKER\`
           - Branch: \`$GITHUB_REF_NAME\`
           - Source commit: \`$GITHUB_SHA\`
@@ -513,12 +535,17 @@ jobs:
 
           echo "RELEASE_URL=$(gh release view "$TAG" --json url -q .url)" >> "$GITHUB_ENV"
 
-      - name: "🏷️ Marcar como pre-release (ramas de prueba)"
-        if: github.ref_name != 'main'
+      - name: "🏷️ Marcar canal del release (Estable / Pre-Release / Beta)"
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release edit "$TAG" --prerelease --latest=false
+        run: |
+          set -euo pipefail
+          if [ "$CHANNEL" = "Estable" ]; then
+            gh release edit "$TAG" --prerelease=false --latest
+          else
+            gh release edit "$TAG" --prerelease --latest=false
+          fi
 
       - name: "📤 Guardar resultado para Telegram"
         run: |
@@ -561,6 +588,7 @@ jobs:
 
           🌿 <b>Branch:</b> ${GITHUB_REF_NAME}
           🧩 <b>Variant:</b> ${KIND:-?}
+          📢 <b>Channel:</b> ${CHANNEL:-?}
           🧰 <b>Clang:</b> ${CLANG_CHOICE}$( [ -n "${CLANG_VERSION:-}" ] && printf ' — %s' "$CLANG_VERSION" | escape )
           📝 <b>Commit:</b> $(git log -1 --pretty=%s 2>/dev/null | escape)
 
@@ -599,6 +627,7 @@ jobs:
           CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           NAME: ${{ needs.plan.outputs.name }}
           VERSION: ${{ needs.plan.outputs.version }}
+          CHANNEL: ${{ needs.plan.outputs.channel }}
           BANNER_URL: https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/.github/assets/banner.png
           RELEASES_URL: ${{ github.server_url }}/${{ github.repository }}/releases
           COMMIT_SHA: ${{ github.sha }}
@@ -634,6 +663,7 @@ jobs:
               f"<b>ZeroTwo Kernel 5.15.170-Android17-{esc(env['NAME'])}</b>",
               "",
               f"🌿 <b>Branch:</b> {esc(env['GITHUB_REF_NAME'])}",
+              f"📢 <b>Channel:</b> {esc(env.get('CHANNEL') or '?')}",
               f"🔩 <b>ToolChain:</b> {esc(first['toolchain'])}",
               f"🧶 <b>Linker:</b> {esc(first['linker'])}",
               f"📅 <b>Date:</b> {esc(first['day'])}",
