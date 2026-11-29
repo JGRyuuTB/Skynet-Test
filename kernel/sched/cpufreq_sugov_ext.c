@@ -8,8 +8,10 @@
  *     spikes (similar to interactive governor).
  *   - Smooth up/down rate limiting with separate up_rate_limit_us and
  *     down_rate_limit_us tunables inherited from schedutil.
- *   - Cluster-wide anti-stutter hold (hold_if_busy) applied on both single
- *     and shared policies.
+ *   - Anti-stutter hold (hold_if_busy) on single-CPU policies, like the
+ *     in-tree schedutil. It is NOT used on shared policies (both miatoll
+ *     clusters): sampling "no idle since last check" for every CPU on every
+ *     update is almost always true there and kept frequencies from dropping.
  *   - Screen-off hard cap: forces policy->min while the display is off,
  *     bypassing hispeed/iowait boost and rate limits.
  *   - Balanced-by-default tunables, including cluster-aware iowait boost
@@ -183,9 +185,7 @@ static unsigned int sugov_ext_get_next_freq(struct sugov_ext_policy *sg_policy,
 	if (tunables->hispeed_freq &&
 	    load >= tunables->hispeed_load &&
 	    freq < tunables->hispeed_freq) {
-		freq = tunables->hispeed_freq;
-		if (freq > policy->cpuinfo.max_freq)
-			freq = policy->cpuinfo.max_freq;
+		freq = min(tunables->hispeed_freq, policy->max);
 	}
 
 	if (freq == sg_policy->cached_raw_freq &&
@@ -334,7 +334,7 @@ static int sugov_ext_screen_cb(struct notifier_block *nb,
 	unsigned long flags;
 	bool turn_off;
 	unsigned int target;
-	int blank;
+	int blank, cpu;
 
 	switch (action) {
 #ifdef SUGOV_EXT_SCREEN_NOTIF_DRM
@@ -370,20 +370,28 @@ static int sugov_ext_screen_cb(struct notifier_block *nb,
 		return NOTIFY_OK;
 	}
 
-	if (!sg_policy->tunables->screen_off_force_min)
+	/* Only cap when enabled, but ALWAYS release the cap on unblank. */
+	if (turn_off && !sg_policy->tunables->screen_off_force_min)
 		return NOTIFY_OK;
-
-	sg_policy->screen_off = turn_off;
-	target = turn_off ? policy->min : policy->cur;
+	if (sg_policy->screen_off == turn_off)
+		return NOTIFY_OK;	/* EARLY + normal event: handle once */
 
 	raw_spin_lock_irqsave(&sg_policy->update_lock, flags);
-	sg_policy->next_freq = target;
-	sg_policy->last_freq_update_time = ktime_get_ns();
-	if (policy->fast_switch_enabled) {
-		unsigned int applied = cpufreq_driver_fast_switch(policy, target);
-		if (applied)
-			policy->cur = applied;
+	sg_policy->screen_off = turn_off;
+	if (turn_off && policy->fast_switch_enabled) {
+		target = cpufreq_driver_fast_switch(policy, policy->min);
+		if (target) {
+			sg_policy->next_freq = target;
+			policy->cur = target;
+			for_each_cpu(cpu, policy->cpus)
+				trace_cpu_frequency(target, cpu);
+		}
 	}
+	/*
+	 * Re-evaluate on the next scheduler update, bypassing the rate limits
+	 * (no timestamps from another clock base are written here).
+	 */
+	sg_policy->need_freq_update = true;
 	raw_spin_unlock_irqrestore(&sg_policy->update_lock, flags);
 
 	return NOTIFY_OK;
@@ -434,17 +442,17 @@ static unsigned int sugov_ext_next_freq_shared(struct sugov_ext_cpu *sg_cpu,
 	struct cpufreq_policy *policy = sg_policy->policy;
 	unsigned long util = 0, max = 1;
 	unsigned int j;
-	unsigned int next_f;
-	bool any_busy = false;
 
 	for_each_cpu(j, policy->cpus) {
 		struct sugov_ext_cpu *j_sg_cpu = &per_cpu(sugov_ext_cpu, j);
 		unsigned long j_util, j_max;
 		s64 delta_ns;
 
-		if (use_pelt() && sugov_ext_cpu_is_busy(j_sg_cpu))
-			any_busy = true;
-
+		/*
+		 * A CPU that has not reported for more than a tick is most
+		 * likely idle: ignore its (slowly decaying) util so an idle
+		 * core does not keep the whole cluster at a high frequency.
+		 */
 		delta_ns = time - j_sg_cpu->last_update;
 		if (delta_ns > TICK_NSEC) {
 			j_sg_cpu->iowait_boost = 0;
@@ -462,11 +470,8 @@ static unsigned int sugov_ext_next_freq_shared(struct sugov_ext_cpu *sg_cpu,
 		}
 	}
 
-	next_f = sugov_ext_get_next_freq(sg_policy, util, max);
-	if (!sg_policy->screen_off)
-		next_f = sugov_ext_hold_if_busy(sg_policy, any_busy, next_f);
-
-	return next_f;
+	/* No busy hold here: it pinned shared clusters at their top freq. */
+	return sugov_ext_get_next_freq(sg_policy, util, max);
 }
 
 static void sugov_ext_update_shared(struct update_util_data *hook, u64 time,
@@ -663,6 +668,19 @@ static ssize_t screen_off_force_min_store(struct gov_attr_set *attr_set,
 	if (kstrtobool(buf, &enable))
 		return -EINVAL;
 	t->screen_off_force_min = enable;
+
+	/* Turning the cap off while the screen is off must release it now */
+	if (!enable) {
+		struct sugov_ext_policy *sg_policy;
+
+		list_for_each_entry(sg_policy, &attr_set->policy_list,
+				    tunables_hook) {
+			if (sg_policy->screen_off) {
+				sg_policy->screen_off = false;
+				sg_policy->need_freq_update = true;
+			}
+		}
+	}
 	return count;
 }
 

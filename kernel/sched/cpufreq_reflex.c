@@ -165,6 +165,9 @@ static unsigned int reflex_get_next_freq(struct reflex_policy *rx_policy,
 	struct reflex_tunables *tunables = rx_policy->tunables;
 	unsigned int max_freq, freq;
 
+	if (unlikely(!max))
+		return policy->min;
+
 	max_freq = arch_scale_freq_invariant() ?
 		policy->cpuinfo.max_freq : policy->cur;
 
