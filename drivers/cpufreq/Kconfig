@@ -121,6 +121,28 @@ config CPU_FREQ_DEFAULT_GOV_INTERACTIVE
 	  loading your cpufreq low-level hardware driver, using the
 	  'interactive' governor for latency-sensitive workloads.
 
+config CPU_FREQ_DEFAULT_GOV_SUGOV_EXT
+	bool "sugov_ext"
+	depends on SMP
+	select CPU_FREQ_GOV_SUGOV_EXT
+	select CPU_FREQ_GOV_PERFORMANCE
+	help
+	  Use the 'sugov_ext' (Schedutil Extended) CPUFreq governor by default.
+	  sugov_ext builds on schedutil and adds hispeed_freq/hispeed_load
+	  tunables for instant ramp-ups on load spikes. Fallback governor
+	  will be 'performance'.
+
+config CPU_FREQ_DEFAULT_GOV_REFLEX
+	bool "reflex"
+	depends on SMP
+	select CPU_FREQ_GOV_REFLEX
+	select CPU_FREQ_GOV_PERFORMANCE
+	help
+	  Use the 'reflex' CPUFreq governor by default. Reflex is a reactive,
+	  low-latency governor designed for Android devices. It ramps up
+	  instantly on load and ramps down gradually to save power. Fallback
+	  governor will be 'performance'.
+
 endchoice
 
 config CPU_FREQ_GOV_PERFORMANCE
@@ -247,6 +269,43 @@ config CPU_FREQ_GOV_INTERACTIVE
 	  module will be called cpufreq_interactive.
 
 	  For details, take a look at linux/Documentation/cpu-freq.
+
+	  If in doubt, say N.
+
+config CPU_FREQ_GOV_SUGOV_EXT
+	bool "'sugov_ext' cpufreq policy governor"
+	depends on CPU_FREQ && SMP
+	select CPU_FREQ_GOV_ATTR_SET
+	select IRQ_WORK
+	default n
+	help
+	  'sugov_ext' - Schedutil Extended. A scheduler-driven CPUFreq governor
+	  based on schedutil with additional tunables:
+	    - hispeed_freq: minimum frequency to jump to on high-load spikes.
+	    - hispeed_load: load threshold (%) that triggers hispeed_freq.
+	    - up_rate_limit_us / down_rate_limit_us: separate rate limits for
+	      ramp-up and ramp-down.
+
+	  Well suited for gaming and interactive Android workloads.
+
+	  If in doubt, say N.
+
+config CPU_FREQ_GOV_REFLEX
+	bool "'reflex' cpufreq policy governor"
+	depends on CPU_FREQ && SMP
+	select CPU_FREQ_GOV_ATTR_SET
+	select IRQ_WORK
+	default n
+	help
+	  'reflex' - A reactive, low-latency CPUFreq governor for Android.
+	  Key features:
+	    - Instant ramp-up: no rate-limit on frequency increases.
+	    - Gradual ramp-down: configurable down_rate_limit_us.
+	    - Aggression tunable [1-200]: controls how eagerly util maps to freq.
+	    - boost_freq: minimum frequency floor when the CPU is active.
+
+	  Designed to minimise UI jank while keeping power consumption
+	  reasonable during idle/low-load periods.
 
 	  If in doubt, say N.
 
