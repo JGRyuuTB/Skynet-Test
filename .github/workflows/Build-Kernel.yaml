@@ -77,7 +77,6 @@ jobs:
       variant: ${{ steps.p.outputs.variant }}
       kind: ${{ steps.p.outputs.kind }}
       kind_label: ${{ steps.p.outputs.kind_label }}
-      test: ${{ steps.p.outputs.test }}
     steps:
       - uses: actions/checkout@v4
         with: { submodules: false }
@@ -119,12 +118,8 @@ jobs:
           VERSION="${IN_VERSION:-R1}"
           TAG="${KIND}-${VERSION}"
 
-          # Rama de pruebas: compila siempre, sin release ni Telegram de éxito
-          TEST=false
-          [ "${GITHUB_REF_NAME:-}" = "Next" ] && TEST=true
-
           SKIP=false
-          [ "$TEST" = "true" ] && EXISTING="" || EXISTING="$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate -q ".[] | select((.body // \"\") | contains(\"android17-fingerprint: $FP\")) | .tag_name" | sed -n '1p' || true)"
+          EXISTING="$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate -q ".[] | select((.body // \"\") | contains(\"android17-fingerprint: $FP\")) | .tag_name" | sed -n '1p' || true)"
           if [ -n "$EXISTING" ] && [ "${IN_FORCE:-false}" != "true" ]; then
             SKIP=true
             echo "::notice::Ya existe un release con este mismo build ($EXISTING). Usa force=true para recompilar."
@@ -134,7 +129,6 @@ jobs:
             echo "version=$VERSION"
             echo "preset=$PRESET"; echo "preset_idx=$IDX"; echo "fp=$FP"
             echo "variant=$VARIANT"; echo "kind=$KIND"; echo "kind_label=$KIND_LABEL"
-            echo "test=$TEST"
           } >> "$GITHUB_OUTPUT"
 
   build:
@@ -154,7 +148,6 @@ jobs:
       VARIANT: ${{ needs.plan.outputs.variant }}
       KIND: ${{ needs.plan.outputs.kind }}
       KIND_LABEL: ${{ needs.plan.outputs.kind_label }}
-      TEST: ${{ needs.plan.outputs.test }}
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_BASEDIR: ${{ github.workspace }}
       CCACHE_NOHASHDIR: "true"
@@ -236,11 +229,15 @@ jobs:
       - name: "🧰 Obtener Clang"
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/fetch-clang.sh
+        run: |
+          set -o pipefail
+          bash scripts/fetch-clang.sh 2>&1 | tee -a "$GITHUB_WORKSPACE/build.log"
 
       - name: "🔨 Compilar kernel"
         run: |
           set -eo pipefail
+          # Todo lo que sale de este paso queda también en build.log
+          exec > >(tee -a "$GITHUB_WORKSPACE/build.log") 2>&1
           BUILD_START=$(date +%s)
           LLVM_BIN="$HOME/clang/bin"
           export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$LLVM_BIN"
@@ -287,6 +284,7 @@ jobs:
       - name: "📦 Empaquetar AnyKernel3"
         run: |
           set -euo pipefail
+          exec > >(tee -a "$GITHUB_WORKSPACE/build.log") 2>&1
           ZIP="ZeroTwo-Kernel-5.15.170-${KIND}-${VERSION}.zip"
           KSTRING="$NAME Android17 Kernel for all Xiaomi Miatoll devices (5.15.170-Android17-$NAME)"
 
@@ -370,17 +368,7 @@ jobs:
             echo "BUILD_DAY=$(LC_ALL=C date -u '+%A, %d %B %Y')"
           } >> "$GITHUB_ENV"
 
-      - name: "📤 Subir ZIP de prueba (Next)"
-        if: env.TEST == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ env.ZIP }}
-          path: ${{ env.ZIP }}
-          compression-level: 0
-          retention-days: 14
-
       - name: "🚀 Publicar release"
-        if: env.TEST != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -412,6 +400,7 @@ jobs:
           - Kernel release: \`5.15.170-Android17-$NAME\`
           - Type: \`$KIND_LABEL\`
           - Toolchain: \`$TOOLCHAIN\` / \`$LINKER\`
+          - Branch: \`$GITHUB_REF_NAME\`
           - Source commit: \`$GITHUB_SHA\`
 
           ### Changelog
@@ -441,7 +430,7 @@ jobs:
           echo "RELEASE_URL=$(gh release view "$TAG" --json url -q .url)" >> "$GITHUB_ENV"
 
       - name: "📣 Notificar Telegram"
-        if: success() && env.TEST != 'true'
+        if: success()
         env:
           BOT_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -468,6 +457,7 @@ jobs:
                   "",
                   f"<b>{esc(env['TAG'])} | ZeroTwo Kernel 5.15.170-Android17-{esc(env['NAME'])}</b>",
                   "",
+                  f"🌿 <b>Branch:</b> {esc(env['GITHUB_REF_NAME'])}",
                   f"🔩 <b>ToolChain:</b> {esc(env['TOOLCHAIN'])}",
                   f"🧶 <b>Linker:</b> {esc(env['LINKER'])}",
                   f"⏳ <b>Build Time:</b> {esc(env['BUILD_TIME'])}",
@@ -526,15 +516,34 @@ jobs:
         run: |
           set -uo pipefail
           [ -n "${BOT_TOKEN:-}" ] && [ -n "${CHAT_ID:-}" ] || exit 0
+          LOG="$GITHUB_WORKSPACE/build.log"
+          [ -s "$LOG" ] || echo "(El fallo ocurrió antes de compilar: revisa el log completo en Actions)" > "$LOG"
+
+          # Primeras líneas de error para el mensaje
+          ERRORS="$(grep -nE '(error|Error|ERROR)[: ]|\*\*\*' "$LOG" | grep -v 'Werror\|-Wno-error' | head -n 8 | cut -c1-180)"
+          [ -n "$ERRORS" ] || ERRORS="$(tail -n 8 "$LOG" | cut -c1-180)"
+          escape() { sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
+
           TEXT="❌ <b>Kernel build failed</b>
 
           🌿 <b>Branch:</b> ${GITHUB_REF_NAME}
           🧩 <b>Variant:</b> ${KIND:-?}
           🧰 <b>Clang:</b> ${CLANG_CHOICE}
-          📝 <b>Commit:</b> $(git log -1 --pretty=%s 2>/dev/null | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')
+          📝 <b>Commit:</b> $(git log -1 --pretty=%s 2>/dev/null | escape)
 
-          🔎 <a href=\"${RUN_URL}\">Ver log</a>"
+          🧾 <b>Errores:</b>
+          <pre>$(printf '%s\n' "$ERRORS" | escape)</pre>
+          🔎 <a href=\"${RUN_URL}\">Ver ejecución en Actions</a>"
+          # Telegram: máximo 4096 caracteres
+          TEXT="${TEXT:0:4000}"
           jq -n --arg c "$CHAT_ID" --arg t "$TEXT" \
             '{chat_id:$c, text:$t, parse_mode:"HTML", link_preview_options:{is_disabled:true}}' > tg_fail.json
-          curl -sS -X POST "https://api.telegram.org/bot$BOT_TOKEN/sendMessage" \
-            -H 'Content-Type: application/json' -d @tg_fail.json >/dev/null || true
+          API="https://api.telegram.org/bot$BOT_TOKEN"
+          curl -sS -X POST "$API/sendMessage" -H 'Content-Type: application/json' -d @tg_fail.json >/dev/null || true
+
+          # Log del fallo como archivo (últimas 5000 líneas)
+          tail -n 5000 "$LOG" > "build-${GITHUB_REF_NAME}-${GITHUB_RUN_ID}.log"
+          curl -sS -X POST "$API/sendDocument" \
+            -F chat_id="$CHAT_ID" \
+            -F caption="📄 Log del fallo (${GITHUB_REF_NAME})" \
+            -F document=@"build-${GITHUB_REF_NAME}-${GITHUB_RUN_ID}.log" >/dev/null || true
