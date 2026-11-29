@@ -89,6 +89,7 @@ jobs:
       preset: ${{ steps.p.outputs.preset }}
       preset_idx: ${{ steps.p.outputs.preset_idx }}
       channel: ${{ steps.p.outputs.channel }}
+      clang_id: ${{ steps.p.outputs.clang_id }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with: { submodules: false }
@@ -183,7 +184,7 @@ jobs:
           {
             echo "has_builds=$HAS"; echo "matrix=$MATRIX"
             echo "name=$NAME"; echo "slug=$SLUG"; echo "version=$VERSION"
-            echo "preset=$PRESET"; echo "preset_idx=$IDX"; echo "channel=$CHANNEL"
+            echo "preset=$PRESET"; echo "preset_idx=$IDX"; echo "channel=$CHANNEL"; echo "clang_id=$CLANG_CHOICE"
           } >> "$GITHUB_OUTPUT"
 
   build:
@@ -221,10 +222,10 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .ccache
-          key: ccache-${{ matrix.kind }}-${{ env.CLANG_CHOICE }}-${{ github.ref_name }}-${{ github.sha }}
+          key: ccache-${{ matrix.kind }}-${{ needs.plan.outputs.clang_id }}-${{ github.ref_name }}-${{ github.sha }}
           restore-keys: |
-            ccache-${{ matrix.kind }}-${{ env.CLANG_CHOICE }}-${{ github.ref_name }}-
-            ccache-${{ matrix.kind }}-${{ env.CLANG_CHOICE }}-
+            ccache-${{ matrix.kind }}-${{ needs.plan.outputs.clang_id }}-${{ github.ref_name }}-
+            ccache-${{ matrix.kind }}-${{ needs.plan.outputs.clang_id }}-
 
       - name: "🧹 Preparar entorno"
         run: |
