@@ -440,17 +440,12 @@ static void sugov_ext_update_shared(struct update_util_data *hook, u64 time,
 
 	if (sugov_ext_should_update_freq(sg_policy, time) &&
 	    !(flags & SCHED_CPUFREQ_CONTINUE)) {
-		bool busy = use_pelt() && sugov_ext_cpu_is_busy(sg_cpu);
-
 		if (flags & SCHED_CPUFREQ_RT_DL) {
 			next_f = sg_policy->policy->cpuinfo.max_freq;
 			sg_policy->cached_raw_freq =
 				sg_policy->prev_cached_raw_freq;
-		} else {
+		} else
 			next_f = sugov_ext_next_freq_shared(sg_cpu, time);
-			next_f = sugov_ext_hold_if_busy(sg_policy, busy,
-							next_f);
-		}
 
 		sugov_ext_update_commit(sg_policy, time, next_f);
 	}
