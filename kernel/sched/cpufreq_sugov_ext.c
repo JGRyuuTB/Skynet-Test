@@ -12,8 +12,12 @@
  *     in-tree schedutil. It is NOT used on shared policies (both miatoll
  *     clusters): sampling "no idle since last check" for every CPU on every
  *     update is almost always true there and kept frequencies from dropping.
- *   - Screen-off hard cap: forces policy->min while the display is off,
- *     bypassing hispeed/iowait boost and rate limits.
+ *   - Screen-off frequency ceiling: while the display is off the governor
+ *     still scales with utilisation, but never above screen_off_max_freq
+ *     (0 = automatic, about 1/3 of the policy range), bypassing hispeed and
+ *     iowait boost. It used to pin policy->min, which made everything that
+ *     runs before the panel wakes up (push delivery, notification posting,
+ *     haptics, ambient/lockscreen wake) crawl at the lowest OPP.
  *   - Balanced-by-default tunables, including cluster-aware iowait boost
  *     (little ON, big OFF) to keep UI/gaming responsive without wasting
  *     power on expensive big-core boosts.
@@ -59,6 +63,8 @@ static inline bool use_pelt(void)
 #define SUGOV_EXT_DEFAULT_DOWN_RATE_LIMIT_US	25000
 #define SUGOV_EXT_DEFAULT_HISPEED_FREQ		1804800
 #define SUGOV_EXT_BIG_CLUSTER_THRESHOLD_HZ	2000000
+/* Automatic screen-off ceiling = policy->min + (max - min) / DIV */
+#define SUGOV_EXT_SCREEN_OFF_AUTO_DIV		3
 
 struct sugov_ext_tunables {
 	struct gov_attr_set	attr_set;
@@ -68,6 +74,7 @@ struct sugov_ext_tunables {
 	unsigned int		hispeed_freq;
 	unsigned int		hispeed_load;
 	bool			screen_off_force_min;
+	unsigned int		screen_off_max_freq;	/* kHz, 0 = auto */
 };
 
 struct sugov_ext_policy {
@@ -162,6 +169,25 @@ static bool sugov_ext_up_down_rate_limit(struct sugov_ext_policy *sg_policy,
 	return false;
 }
 
+/*
+ * Highest frequency the policy may use while the display is off. A utilisation
+ * driven target is clamped to this instead of being forced to policy->min, so
+ * work that runs before the panel wakes up (notification delivery) is not
+ * stuck at the lowest OPP, while idle CPUs still sit at policy->min.
+ */
+static unsigned int
+sugov_ext_screen_off_cap(struct sugov_ext_policy *sg_policy)
+{
+	struct cpufreq_policy *policy = sg_policy->policy;
+	unsigned int cap = sg_policy->tunables->screen_off_max_freq;
+
+	if (!cap)
+		cap = policy->min +
+		      (policy->max - policy->min) / SUGOV_EXT_SCREEN_OFF_AUTO_DIV;
+
+	return clamp(cap, policy->min, policy->max);
+}
+
 static unsigned int sugov_ext_get_next_freq(struct sugov_ext_policy *sg_policy,
 					    unsigned long util, unsigned long max)
 {
@@ -169,9 +195,6 @@ static unsigned int sugov_ext_get_next_freq(struct sugov_ext_policy *sg_policy,
 	struct sugov_ext_tunables *tunables = sg_policy->tunables;
 	unsigned int freq;
 	unsigned int load;
-
-	if (sg_policy->screen_off)
-		return policy->min;
 
 	if (unlikely(!max))
 		return policy->min;
@@ -181,11 +204,16 @@ static unsigned int sugov_ext_get_next_freq(struct sugov_ext_policy *sg_policy,
 
 	freq = (freq + (freq >> 2)) * util / max;
 
-	load = 100 * util / max;
-	if (tunables->hispeed_freq &&
-	    load >= tunables->hispeed_load &&
-	    freq < tunables->hispeed_freq) {
-		freq = min(tunables->hispeed_freq, policy->max);
+	if (sg_policy->screen_off) {
+		/* Scale with load, but stay under the screen-off ceiling. */
+		freq = min(freq, sugov_ext_screen_off_cap(sg_policy));
+	} else {
+		load = 100 * util / max;
+		if (tunables->hispeed_freq &&
+		    load >= tunables->hispeed_load &&
+		    freq < tunables->hispeed_freq) {
+			freq = min(tunables->hispeed_freq, policy->max);
+		}
 	}
 
 	if (freq == sg_policy->cached_raw_freq &&
@@ -546,6 +574,7 @@ struct sugov_ext_saved_tunables {
 	unsigned int hispeed_load;
 	bool iowait_boost_enable;
 	bool screen_off_force_min;
+	unsigned int screen_off_max_freq;
 };
 static DEFINE_PER_CPU(struct sugov_ext_saved_tunables *, sugov_ext_saved);
 
@@ -684,12 +713,43 @@ static ssize_t screen_off_force_min_store(struct gov_attr_set *attr_set,
 	return count;
 }
 
+static ssize_t screen_off_max_freq_show(struct gov_attr_set *attr_set, char *buf)
+{
+	struct sugov_ext_tunables *t = to_sugov_ext_tunables(attr_set);
+	return snprintf(buf, PAGE_SIZE, "%u\n", t->screen_off_max_freq);
+}
+
+/*
+ * Frequency ceiling in kHz used while the display is off and
+ * screen_off_force_min is enabled. 0 selects the automatic value. Writing the
+ * policy's minimum frequency reproduces the old "pin to min" behaviour.
+ */
+static ssize_t screen_off_max_freq_store(struct gov_attr_set *attr_set,
+					 const char *buf, size_t count)
+{
+	struct sugov_ext_tunables *t = to_sugov_ext_tunables(attr_set);
+	struct sugov_ext_policy *sg_policy;
+	unsigned int val;
+
+	if (kstrtouint(buf, 10, &val))
+		return -EINVAL;
+	t->screen_off_max_freq = val;
+
+	/* Re-evaluate right away if the screen is currently off */
+	list_for_each_entry(sg_policy, &attr_set->policy_list, tunables_hook) {
+		if (sg_policy->screen_off)
+			sg_policy->need_freq_update = true;
+	}
+	return count;
+}
+
 static struct governor_attr up_rate_limit_us   = __ATTR_RW(up_rate_limit_us);
 static struct governor_attr down_rate_limit_us = __ATTR_RW(down_rate_limit_us);
 static struct governor_attr hispeed_freq       = __ATTR_RW(hispeed_freq);
 static struct governor_attr hispeed_load       = __ATTR_RW(hispeed_load);
 static struct governor_attr iowait_boost_enable = __ATTR_RW(iowait_boost_enable);
 static struct governor_attr screen_off_force_min = __ATTR_RW(screen_off_force_min);
+static struct governor_attr screen_off_max_freq = __ATTR_RW(screen_off_max_freq);
 
 static struct attribute *sugov_ext_attrs[] = {
 	&up_rate_limit_us.attr,
@@ -698,6 +758,7 @@ static struct attribute *sugov_ext_attrs[] = {
 	&hispeed_load.attr,
 	&iowait_boost_enable.attr,
 	&screen_off_force_min.attr,
+	&screen_off_max_freq.attr,
 	NULL
 };
 
@@ -783,6 +844,7 @@ sugov_ext_tunables_alloc(struct sugov_ext_policy *sg_policy)
 		tunables->hispeed_freq        = SUGOV_EXT_DEFAULT_HISPEED_FREQ;
 		tunables->hispeed_load        = SUGOV_EXT_DEFAULT_HISPEED_LOAD;
 		tunables->screen_off_force_min = true;
+		tunables->screen_off_max_freq  = 0;	/* auto */
 		/*
 		 * Cluster-aware iowait boost:
 		 *  - Little cluster (max freq <= 2 GHz): ON for UI smoothness
@@ -822,6 +884,7 @@ static void sugov_ext_tunables_save(struct cpufreq_policy *policy,
 	saved->hispeed_load         = tunables->hispeed_load;
 	saved->iowait_boost_enable  = tunables->iowait_boost_enable;
 	saved->screen_off_force_min = tunables->screen_off_force_min;
+	saved->screen_off_max_freq  = tunables->screen_off_max_freq;
 }
 
 static void sugov_ext_tunables_restore(struct cpufreq_policy *policy)
@@ -840,6 +903,7 @@ static void sugov_ext_tunables_restore(struct cpufreq_policy *policy)
 	tunables->hispeed_load         = saved->hispeed_load;
 	tunables->iowait_boost_enable  = saved->iowait_boost_enable;
 	tunables->screen_off_force_min = saved->screen_off_force_min;
+	tunables->screen_off_max_freq  = saved->screen_off_max_freq;
 }
 
 static void sugov_ext_tunables_free(struct sugov_ext_tunables *tunables)
