@@ -1330,6 +1330,9 @@ static int __zram_bvec_write(struct zram *zram, struct bio_vec *bvec,
 	struct page *page = bvec->bv_page;
 	unsigned long element = 0;
 	enum zram_pageflags flags = 0;
+#ifdef CONFIG_ZRAM_ENTROPY
+	bool skip_compress;
+#endif
 
 	mem = kmap_atomic(page);
 	if (page_same_filled(mem, &element)) {
@@ -1339,6 +1342,15 @@ static int __zram_bvec_write(struct zram *zram, struct bio_vec *bvec,
 		atomic64_inc(&zram->stats.same_pages);
 		goto out;
 	}
+#ifdef CONFIG_ZRAM_ENTROPY
+	/*
+	 * Estimate the entropy here, before the per-cpu compression stream is
+	 * taken, so the page is scanned once (not again on compress_again) and
+	 * the non-preemptible section that holds the stream stays short.
+	 */
+	skip_compress = shannon_entropy((const u8 *)mem) >
+			sysctl_zram_entropy_threshold;
+#endif
 	kunmap_atomic(mem);
 
 compress_again:
@@ -1347,7 +1359,7 @@ compress_again:
 
 #ifdef CONFIG_ZRAM_ENTROPY
 	/* Just save this page uncompressible */
-	if (shannon_entropy((const u8 *)src) > sysctl_zram_entropy_threshold)
+	if (skip_compress)
 		comp_len = PAGE_SIZE;
 	else
 		ret = zcomp_compress(zstrm, src, &comp_len);
