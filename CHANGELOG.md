@@ -14,5 +14,17 @@ All notable changes to the ZERO-002-RTX kernel are documented here.
   overrides it with `kernel_name`).
 - Single build workflow `Build-Kernel.yaml` for Vanilla and BakaSU; the old
   `Build-Vanilla.yaml` and `Build-BakaSU.yaml` were removed.
+- `sugov_ext`: with the screen off the governor no longer pins `policy->min`. It keeps scaling
+  with utilisation but is capped by the new `screen_off_max_freq` tunable (kHz, `0` = automatic,
+  about 1/3 of the policy range). Write the policy's minimum frequency to get the old behaviour.
+  Fixes slow processing (and lag) of notifications that arrive while the display is off.
+- zram: the entropy estimate is now computed before the per-CPU compression stream is taken and
+  only once per page (also on the `compress_again` retry). Same decision, shorter
+  non-preemptible section.
+- `mm/vmscan.c`: `totalswap` is declared with the other locals of `get_scan_count()` instead of
+  after a statement.
+- Defconfig: `CONFIG_HZ_100` -> `CONFIG_HZ_250` (4 ms tick: finer slice preemption, `msleep()`
+  and jiffies timeouts, load-balance interval). Revert to `CONFIG_HZ_100=y` if battery matters
+  more than responsiveness.
 
 [Unreleased]: https://github.com/JGRyuuTB/ZERO-002-RTX-Kernel/commits/main
