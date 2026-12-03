@@ -4,6 +4,18 @@ All notable changes to the ZERO-002-RTX kernel are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- CI: `scripts/verify-config.sh` checks the resolved `.config` before the kernel is built.
+  Options in `scripts/config-required.txt` must match or the build fails; drift between the
+  defconfig and the resolved config only warns (known cases: `scripts/config-drift-known.txt`).
+- CI: optional `tracing` input in `Build-Kernel.yaml` (off by default) for test builds that record
+  scheduler/power events with perfetto. It enables `FTRACE` + `SCHED_TRACER` through
+  `scripts/trace-config.sh`, publishes a separate `*-Trace` release and never marks it Estable.
+- CI: every release now lists a SHA256 and attaches `<zip>.sha256`.
+- CI: `validate.yml` also checks `integrate-bakasu.sh`, `fetch-clang.sh` and the new scripts, and
+  `scripts/check-workflows.py` validates the workflow YAML and every inline `run` block.
+
 ### Changed
 
 - Repository renamed to `JGRyuuTB/ZERO-002-RTX-Kernel`.
