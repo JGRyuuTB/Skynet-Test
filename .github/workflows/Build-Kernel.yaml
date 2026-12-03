@@ -454,10 +454,13 @@ jobs:
           unzip -t "$ZIP" >/dev/null
 
           MD5="$(md5sum "$ZIP" | cut -d' ' -f1)"
+          SHA256="$(sha256sum "$ZIP" | cut -d' ' -f1)"
+          sha256sum "$ZIP" > "$ZIP.sha256"
           ZIP_SIZE="$(stat -c%s "$ZIP" | awk '{printf "%.1f MiB", $1/1048576}')"
           {
             echo "ZIP=$ZIP"
             echo "MD5=$MD5"
+            echo "SHA256=$SHA256"
             echo "ZIP_SIZE=$ZIP_SIZE"
             echo "IMAGES=$IMG_TXT"
             echo "BUILD_DAY=$(LC_ALL=C date -u '+%A, %d %B %Y')"
@@ -542,6 +545,7 @@ jobs:
           ### File
           - \`$ZIP\` — flashable AnyKernel3 package ($ZIP_SIZE)
           - MD5: \`$MD5\`
+          - SHA256: \`$SHA256\`
 
           Build fingerprint: \`$FP\`
           <!-- android17-fingerprint: $FP -->
@@ -555,7 +559,7 @@ jobs:
           # Borra un tag huérfano que haya quedado de un intento fallido
           gh api -X DELETE "repos/$GH_REPO/git/refs/tags/$TAG" >/dev/null 2>&1 || true
 
-          gh release create "$TAG" "$ZIP" \
+          gh release create "$TAG" "$ZIP" "$ZIP.sha256" \
             --target "$GITHUB_SHA" \
             --title "$TITLE" \
             --notes "$NOTES"
