@@ -738,9 +738,17 @@ jobs:
             if [ "$(stat -c%s "$z")" -le $((50*1024*1024)) ]; then SEND+=("$z")
             else echo "::warning::$(basename "$z") supera 50 MB; solo se enlaza en el release"; fi
           done
+          # Envía un ZIP suelto y, si Telegram lo rechaza, deja su respuesta en el log
+          send_one() {
+            local resp
+            resp="$(curl -sS -X POST "$API/sendDocument" -F chat_id="$CHAT_ID" \
+              -F caption="📦 $(basename "$1")" -F document=@"$1" 2>&1)" || true
+            if printf '%s' "$resp" | ok; then return 0; fi
+            echo "::warning::No se pudo enviar $(basename "$1"): ${resp:0:300}"
+            return 1
+          }
           if [ "${#SEND[@]}" -eq 1 ]; then
-            curl -sS -X POST "$API/sendDocument" -F chat_id="$CHAT_ID" \
-              -F document=@"${SEND[0]}" | ok || echo "::warning::No se pudo enviar el ZIP"
+            send_one "${SEND[0]}" || true
           elif [ "${#SEND[@]}" -gt 1 ]; then
             ARGS=(); MEDIA="["
             for n in "${!SEND[@]}"; do
@@ -749,6 +757,9 @@ jobs:
               MEDIA+="{\"type\":\"document\",\"media\":\"attach://f$n\"}"
             done
             MEDIA+="]"
-            curl -sS -X POST "$API/sendMediaGroup" -F chat_id="$CHAT_ID" -F media="$MEDIA" "${ARGS[@]}" | ok \
-              || echo "::warning::No se pudieron enviar los ZIPs"
+            RESP="$(curl -sS -X POST "$API/sendMediaGroup" -F chat_id="$CHAT_ID" -F media="$MEDIA" "${ARGS[@]}" 2>&1)" || true
+            if ! printf '%s' "$RESP" | ok; then
+              echo "::warning::sendMediaGroup falló (${RESP:0:300}); se envían los ZIPs uno a uno"
+              for z in "${SEND[@]}"; do send_one "$z" || true; done
+            fi
           fi
