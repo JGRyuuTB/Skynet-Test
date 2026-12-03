@@ -54,6 +54,10 @@ on:
       extra_kcflags:
         description: "🔧 KCFLAGS extra (opcional, ej: -Wno-error)"
         default: ""
+      tracing:
+        description: "🔬 Tracing (ftrace/perfetto) para medir lag. Solo pruebas: genera un release aparte (*-Trace), nunca Estable"
+        type: boolean
+        default: false
       force:
         description: "♻️ Rebuild even if a release already exists"
         type: boolean
@@ -75,6 +79,7 @@ env:
   CLANG_CUSTOM: ${{ inputs.clang_custom }}
   NO_POLLY: ${{ github.event_name == 'push' && 'true' || inputs.no_polly }}
   EXTRA_KCFLAGS: ${{ inputs.extra_kcflags }}
+  TRACING: ${{ inputs.tracing && 'true' || 'false' }}
 
 jobs:
   plan:
@@ -154,6 +159,14 @@ jobs:
             *) echo "::error::Canal inválido: $CHANNEL"; exit 1 ;;
           esac
 
+          # Build de tracing (opcional, solo pruebas): tag y fingerprint propios y nunca Estable.
+          # Con tracing=false (por defecto) TR_SUFFIX y TR_FP quedan vacíos y nada cambia.
+          TR_SUFFIX=""; TR_FP=""
+          if [ "${TRACING:-false}" = "true" ]; then
+            TR_SUFFIX="-Trace"; TR_FP="+trace"
+            [ "$CHANNEL" != "Estable" ] || CHANNEL="Pre-Release"
+          fi
+
           gh api "repos/$GITHUB_REPOSITORY/releases" --paginate > releases.json 2>/dev/null || echo "[]" > releases.json
 
           # Una entrada de la matriz por variante; se salta la que ya tenga release idéntico
@@ -163,8 +176,10 @@ jobs:
               BakaSU)  KIND=BakaSU;  KIND_LABEL="BakaSU (Root)" ;;
               Vanilla) KIND=Vanilla; KIND_LABEL="Vanilla (Non-Root)" ;;
             esac
-            TAG="${TAG_PREFIX}${KIND}-${VERSION}${CH_SUFFIX}"
-            FP="$V|$SHA|$NAME|$PRESET|$CLANG_FP|$CHANNEL"
+            TAG="${TAG_PREFIX}${KIND}-${VERSION}${CH_SUFFIX}${TR_SUFFIX}"
+            # El marcador va junto a la variante (no al final) para que el fingerprint de un
+            # build normal nunca sea subcadena del de uno de tracing, ni al revés.
+            FP="${V}${TR_FP}|$SHA|$NAME|$PRESET|$CLANG_FP|$CHANNEL"
             EXISTING="$(jq -rs --arg pre "${TAG_PREFIX}${KIND}-" --arg fp "android17-fingerprint: $FP" \
               '[flatten[] | select((.tag_name | startswith($pre)) and ((.body // "") | contains($fp))) | .tag_name][0] // empty' releases.json || true)"
             if [ -n "$EXISTING" ] && [ "${IN_FORCE:-false}" != "true" ]; then
@@ -330,6 +345,13 @@ jobs:
             scripts/config --file out/.config -d LLVM_POLLY || true
             make "${MAKE_ARGS[@]}" olddefconfig
           fi
+          # Tracing opcional (solo si el input `tracing` está activo; por defecto no se ejecuta)
+          if [ "${TRACING:-false}" = "true" ]; then
+            bash scripts/trace-config.sh enable out/.config
+            make "${MAKE_ARGS[@]}" olddefconfig
+            bash scripts/trace-config.sh check out/.config
+          fi
+
           # Comprueba opciones críticas (falla si faltan) y avisa de drift defconfig -> .config
           bash scripts/verify-config.sh out/.config "arch/arm64/configs/$DEFCONFIG"
 
@@ -357,7 +379,8 @@ jobs:
         run: |
           set -euo pipefail
           exec > >(tee -a "$GITHUB_WORKSPACE/build.log") 2>&1
-          ZIP="ZeroTwo-Kernel-5.15.170-${KIND}-${VERSION}.zip"
+          TRACE_TAG=""; [ "${TRACING:-false}" != "true" ] || TRACE_TAG="-Trace"
+          ZIP="ZeroTwo-Kernel-5.15.170-${KIND}-${VERSION}${TRACE_TAG}.zip"
           KSTRING="$NAME Android17 Kernel for all Xiaomi Miatoll devices (5.15.170-Android17-$NAME)"
 
           git clone --depth=1 https://github.com/osm0sis/AnyKernel3 ak3
