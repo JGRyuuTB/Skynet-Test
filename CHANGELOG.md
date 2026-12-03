@@ -29,10 +29,12 @@ All notable changes to the ZERO-002-RTX kernel are documented here.
 - `sugov_ext`: with the screen off the governor no longer pins `policy->min`. It keeps scaling
   with utilisation but is capped by the new `screen_off_max_freq` tunable (kHz, `0` = automatic,
   about 1/3 of the policy range). Write the policy's minimum frequency to get the old behaviour.
-  Fixes slow processing (and lag) of notifications that arrive while the display is off.
+  Intended to reduce the lag of notifications that arrive while the display is off; not yet
+  validated on a device.
 - zram: the entropy estimate is now computed before the per-CPU compression stream is taken and
-  only once per page (also on the `compress_again` retry). Same decision, shorter
-  non-preemptible section.
+  only once per page (also on the `compress_again` retry). Same decision. The page is still
+  scanned with preemption disabled (`kmap_atomic()`), so the gain is mainly avoiding a second
+  scan on `compress_again`.
 - `mm/vmscan.c`: `totalswap` is declared with the other locals of `get_scan_count()` instead of
   after a statement.
 - Defconfig: `CONFIG_HZ_100` -> `CONFIG_HZ_250` (4 ms tick: finer slice preemption, `msleep()`
