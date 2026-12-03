@@ -330,6 +330,9 @@ jobs:
             scripts/config --file out/.config -d LLVM_POLLY || true
             make "${MAKE_ARGS[@]}" olddefconfig
           fi
+          # Comprueba opciones críticas (falla si faltan) y avisa de drift defconfig -> .config
+          bash scripts/verify-config.sh out/.config "arch/arm64/configs/$DEFCONFIG"
+
           make "${MAKE_ARGS[@]}" -j"$(nproc)" Image.gz Image.gz-dtb
           make "${MAKE_ARGS[@]}" -j"$(nproc)" dtbo.img || echo "::warning::dtbo.img not produced"
 

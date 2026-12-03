@@ -1,0 +1,15 @@
+# Options that must be present in the resolved .config (checked by
+# scripts/verify-config.sh). Edit this file when you change one on purpose.
+# Not listed on purpose: CONFIG_HZ_*, still under test.
+CONFIG_SCHED_CASS=y
+CONFIG_SCHED_TUNE=y
+CONFIG_CPU_FREQ_GOV_SUGOV_EXT=y
+CONFIG_CPU_FREQ_GOV_REFLEX=y
+CONFIG_CPU_FREQ_DEFAULT_GOV_SUGOV_EXT=y
+CONFIG_ZRAM=y
+CONFIG_ZRAM_ENTROPY=y
+CONFIG_OPLUS_MM_HACKS=y
+CONFIG_PSI=y
+CONFIG_LTO_CLANG=y
+CONFIG_THINLTO=y
+CONFIG_SHADOW_CALL_STACK=y

@@ -1,0 +1,6 @@
+# Options that the defconfig sets but Kconfig changes or drops when it resolves
+# the config (reported by scripts/verify-config.sh on the first run, reason not
+# investigated). They are skipped by the drift warnings.
+CONFIG_IOSCHED_NOOP
+CONFIG_OPTIMIZE_INLINING
+CONFIG_SCHED_STACK_END_CHECK
