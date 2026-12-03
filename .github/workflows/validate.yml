@@ -13,7 +13,7 @@ jobs:
     name: Docs and scripts
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: recursive
 
@@ -24,9 +24,14 @@ jobs:
         run: |
           set -euo pipefail
           for f in scripts/build.sh scripts/verify-source.sh \
-                   scripts/package-anykernel.sh scripts/create-17s-branch.sh; do
+                   scripts/package-anykernel.sh scripts/create-17s-branch.sh \
+                   scripts/verify-config.sh scripts/trace-config.sh; do
             bash -n "$f"
             test -x "$f" || { echo "not executable: $f"; exit 1; }
+          done
+          # Run through `bash` by the workflow, so no executable bit is required
+          for f in scripts/integrate-bakasu.sh scripts/fetch-clang.sh; do
+            bash -n "$f"
           done
 
       - name: ShellCheck (errors)
@@ -34,7 +39,15 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq shellcheck
           shellcheck -S error scripts/build.sh scripts/verify-source.sh \
-            scripts/package-anykernel.sh scripts/create-17s-branch.sh
+            scripts/package-anykernel.sh scripts/create-17s-branch.sh \
+            scripts/integrate-bakasu.sh scripts/fetch-clang.sh \
+            scripts/verify-config.sh scripts/trace-config.sh
+
+      - name: Workflow YAML and inline scripts
+        run: |
+          set -euo pipefail
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet pyyaml
+          python3 scripts/check-workflows.py
 
       - name: In-tree source and documentation pin
         run: ./scripts/verify-source.sh
